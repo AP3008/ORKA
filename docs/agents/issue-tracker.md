@@ -11,6 +11,18 @@ Issues and specs for this repo live in Linear, in the **ORKA** project (`P-ADA-5
 - **Comment on an issue**: `PostComment` with `target: {type: "Issue", id}`.
 - **Apply / remove labels**: `UpdateIssue` with `labels: [{type: "add" | "remove", labels: [{name: "..."}]}]`.
 - **Close**: `PostComment` with the reason, then `UpdateIssue` with `state: {type: "completed"}` (`{type: "canceled"}` for wontfix).
+- **Blocking**: Linear's native relations, `UpdateIssue` with `issueRelations: [{isBlockedBy: <blocker uuid>}]`. A ticket is unblocked when every blocker is completed or canceled.
+- **Milestone**: every ticket belongs to one, `milestone: {id}`. List them with `RetrieveEntities` on the project, selecting `milestones`.
+
+## Working on a ticket
+
+One ticket is one pull request.
+
+1. **Close what is merged.** For each ticket in `In Progress` or `In Review` whose pull request is merged, set `state: {type: "completed"}`. Until then, the tickets behind it stay blocked.
+2. **Pick.** Take the ticket the user names. Otherwise, among the `ready-for-agent` tickets that nobody has started and that have no open blocker, take the lowest-numbered one in the earliest milestone. `ready-for-human` tickets are the user's.
+3. **Claim.** Set `state: {name: "In Progress"}` before the first edit.
+4. **Build.** Read the files under the ticket's "Read first". If the ticket is wrong, or contradicts an ADR, comment on it and ask the user before building.
+5. **Hand over.** Open the pull request with the ticket's identifier in the title (e.g. `ADA-69: ...`), show evidence for every acceptance criterion in its body, link it in a comment on the ticket, and set `state: {name: "In Review"}`.
 
 ## Pull requests as a triage surface
 
@@ -30,7 +42,6 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
 - **Map**: one ORKA issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body.
 - **Child ticket**: a sub-issue of the map, labelled `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, it is assigned to the driving dev.
-- **Blocking**: Linear's native blocking relations, `UpdateIssue` with `issueRelations: [{isBlockedBy: <blocker uuid>}]`. A ticket is unblocked when every blocker is completed or canceled.
 - **Frontier query**: list the map's open sub-issues, drop any with an open blocker or an assignee; first in map order wins.
 - **Claim**: `UpdateIssue` assigning the current user (`GetCurrentUser`), the session's first write.
 - **Resolve**: `PostComment` with the answer, `UpdateIssue` to `completed`, then append a context pointer (gist + link) to the map's Decisions-so-far.
