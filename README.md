@@ -12,6 +12,20 @@ You need a JDK 25. The library itself will run on Java 21 and newer.
 ./gradlew build
 ```
 
+## Checks
+
+This checks formatting, common mistakes and possible null errors, and runs the tests:
+
+```sh
+./gradlew check
+```
+
+This fixes the formatting:
+
+```sh
+./gradlew spotlessApply
+```
+
 ## Start Kafka and PostgreSQL
 
 You need Docker. This waits until both services are ready:
