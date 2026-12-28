@@ -1,0 +1,32 @@
+# ORKA
+
+ORKA is a Java library, packaged as a Spring Boot starter. It stops one customer's failed Kafka event from delaying other customers or being processed out of order.
+
+**Nothing is released yet.** The project is being built, and there is no usable version.
+
+## Build
+
+You need a JDK 25. The library itself will run on Java 21 and newer.
+
+```sh
+./gradlew build
+```
+
+## Start Kafka and PostgreSQL
+
+You need Docker. This waits until both services are ready:
+
+```sh
+docker compose up -d --wait
+```
+
+| Service | Address | Login |
+| -- | -- | -- |
+| Kafka | `localhost:9092` | none |
+| PostgreSQL | `localhost:5432`, database `orka` | `orka` / `orka` |
+
+Stop them and delete their data with `docker compose down -v`.
+
+## License
+
+[Apache 2.0](LICENSE)
