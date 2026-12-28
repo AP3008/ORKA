@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues live in Linear, in the ORKA project of the ADA team, managed with the Linear MCP tools. See `docs/agents/issue-tracker.md`.
+Issues live in Linear, in the ORKA project of the ADA team, managed with the Linear MCP tools. Before picking up, starting or creating a ticket, read `docs/agents/issue-tracker.md`.
 
 ### Speaking to the User
 
@@ -31,4 +31,4 @@ Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, 
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`. Together with the tickets they hold the whole design: there is no spec in the repo.
