@@ -15,6 +15,11 @@ Issues live in Linear, in the ORKA project of the ADA team, managed with the Lin
 - Every change reaches `main` through a pull request. Open it, then stop: never merge it and never push to `main`. The user merges.
 - The user reads every pull request by hand, so keep each one easy to review. Aim for about 400 changed lines or fewer, including tests, and split anything heading past 800. Lock files, generated files and raw benchmark results don't count.
 
+### Running things locally
+
+- Keep local runs light: the in-memory tests, plus at most the one integration test class you are working on. CI runs the rest.
+- Never run benchmarks, load tests or the full test suite on the user's machine.
+
 ### Coding Rules
 
 - Javadoc is allowed anywhere.
