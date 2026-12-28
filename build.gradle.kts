@@ -61,3 +61,21 @@ configure(subprojects.filter { it.name.startsWith("orka-") }) {
         }
     }
 }
+
+configure(listOf(project(":orka-spring-boot-starter"))) {
+    val integrationTest = the<SourceSetContainer>().create("integrationTest")
+
+    configurations["integrationTestImplementation"].extendsFrom(configurations["testImplementation"])
+    configurations["integrationTestRuntimeOnly"].extendsFrom(configurations["testRuntimeOnly"])
+
+    dependencies {
+        "integrationTestImplementation"(project(path))
+    }
+
+    tasks.register<Test>("integrationTest") {
+        description = "Runs the tests that need Kafka."
+        group = "verification"
+        testClassesDirs = integrationTest.output.classesDirs
+        classpath = integrationTest.runtimeClasspath
+    }
+}

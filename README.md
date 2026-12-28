@@ -6,7 +6,7 @@ ORKA is a Java library, packaged as a Spring Boot starter. It stops one customer
 
 ## Build
 
-You need a JDK 25. The library itself will run on Java 21 and newer.
+You need a JDK 25, and Docker running for the tests that use PostgreSQL. The library itself will run on Java 21 and newer.
 
 ```sh
 ./gradlew build
@@ -18,6 +18,12 @@ This checks formatting, common mistakes and possible null errors, and runs the t
 
 ```sh
 ./gradlew check
+```
+
+The tests that need Kafka are separate:
+
+```sh
+./gradlew integrationTest
 ```
 
 This fixes the formatting:
