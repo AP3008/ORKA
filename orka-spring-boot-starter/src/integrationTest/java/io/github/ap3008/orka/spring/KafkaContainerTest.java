@@ -41,7 +41,7 @@ class KafkaContainerTest {
 
         assertEquals(1, received.size());
         assertEquals("customer-1", received.getFirst().key());
-        assertEquals("hello", received.getFirst().value());
+        assertEquals("goodbye", received.getFirst().value());
       }
     }
   }
