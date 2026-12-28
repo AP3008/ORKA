@@ -13,8 +13,12 @@ error-prone = { module = "com.google.errorprone:error_prone_core", version.ref =
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+kafka-clients = { module = "org.apache.kafka:kafka-clients" }
 nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
+postgresql = { module = "org.postgresql:postgresql" }
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+testcontainers-kafka = { module = "org.testcontainers:testcontainers-kafka" }
+testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql" }
 
 [plugins]
 error-prone = { id = "net.ltgt.errorprone", version.ref = "error-prone-plugin" }
