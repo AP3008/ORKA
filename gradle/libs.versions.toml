@@ -1,9 +1,21 @@
 [versions]
 archunit = "1.5.1"
+error-prone = "2.54.0"
+error-prone-plugin = "5.2.0"
+jspecify = "1.0.1"
+nullaway = "0.14.4"
+spotless = "8.12.0"
 spring-boot = "4.2.1"
 
 [libraries]
 archunit = { module = "com.tngtech.archunit:archunit", version.ref = "archunit" }
+error-prone = { module = "com.google.errorprone:error_prone_core", version.ref = "error-prone" }
+jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+
+[plugins]
+error-prone = { id = "net.ltgt.errorprone", version.ref = "error-prone-plugin" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
