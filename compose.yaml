@@ -1,0 +1,26 @@
+name: orka
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    ports:
+      - "127.0.0.1:9092:9092"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: orka
+      POSTGRES_PASSWORD: orka
+      POSTGRES_DB: orka
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "orka"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
