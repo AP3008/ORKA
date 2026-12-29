@@ -1,0 +1,64 @@
+package io.github.ap3008.orka.core.internal;
+
+import java.time.Duration;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The worker's half of the store: leases on held keys, and the results of retries. Each method is
+ * one transaction of its own, uses the store's own clock, and is safe to call from several threads.
+ *
+ * <p>Any exception means that the store failed, and that the caller can't know whether the
+ * transaction took effect. Repeating a call that did take effect is harmless.
+ *
+ * <p>A lease is lost once its token is no longer the key's current one. An expired lease is not
+ * lost until another worker claims the key.
+ */
+public interface LeaseStore {
+
+  /**
+   * A worker's claim on one held key, and the event to run now.
+   *
+   * @param token random, and new for each claim
+   * @param event the key's oldest held event, which is the one with the lowest position
+   */
+  @SuppressWarnings("ArrayRecordComponent")
+  record Lease(GroupPartition partition, byte[] keyHash, UUID token, RawEvent event) {}
+
+  /**
+   * Claims the key that has been due longest, among those of a group and topic that wait for a
+   * retry, are due, and have no live lease. A key is due from the exact time of its next attempt,
+   * and a lease is live until, not including, the time it expires.
+   *
+   * <p>If the answer is lost, nobody runs the claimed key until its lease expires.
+   *
+   * @return null if there is no such key
+   */
+  @Nullable Lease claim(String group, String topic, Duration length);
+
+  /** Makes a lease expire {@code length} from now. Does nothing if the lease is lost. */
+  void renew(Lease lease, Duration length);
+
+  /**
+   * Records that the lease's event is handled: wipes everything but its position (ADR 0005), and
+   * lifts the hold if no held event is left for the key. Until the transaction ends, nobody else
+   * can store an event for the key (ADR 0008).
+   *
+   * <p>If the event is already recorded, or its row is gone, no other event is touched and the
+   * answer is the same as the first time. If the lease is lost, nothing changes.
+   *
+   * @param keepLease whether to go on with the key's next event; if not, the lease is given up and
+   *     the key is due at once
+   * @return the same lease with the key's next event, or null if this worker is done with the key
+   */
+  @Nullable Lease succeeded(Lease lease, boolean keepLease);
+
+  /**
+   * Records that the lease's event failed: adds one to its attempts, keeps the error, and gives up
+   * the lease. The key is due again after {@code delay}. If the lease is lost, nothing changes.
+   *
+   * @param error the class and message of what the handler threw; may contain customer data, so
+   *     never log it
+   */
+  void failed(Lease lease, String error, Duration delay);
+}
