@@ -7,7 +7,8 @@ Issues live in Linear, in the ORKA project of the ADA team, managed with the Lin
 ### Speaking to the User
 
 - Be concise when talking to the user. Sacrifice grammar for the sake of concision.
-- Commit directly with the git CLI as the user, not as Claude: use the configured git identity, and add no `Co-Authored-By: Claude` trailer or "Generated with Claude" line.
+- Commit directly with the git CLI as the user, not as Claude: use the configured git identity, and add no `Co-Authored-By: Claude` trailer or "Generated with Claude" line. 
+- Commits follow convention `feat(x):y`, `docs(x):y`, `refactor(x):y`, etc.
 - Do feature work on a separate branch (e.g. `feat/<name>`), never directly on `main`.
 
 ### Pull requests
