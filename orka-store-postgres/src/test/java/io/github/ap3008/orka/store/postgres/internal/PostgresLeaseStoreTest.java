@@ -150,6 +150,25 @@ class PostgresLeaseStoreTest extends LeaseStoreContract {
   }
 
   @Override
+  protected boolean needsAttention(GroupPartition partition, byte[] keyHash) {
+    try (var connection = database.getConnection();
+        var statement =
+            TestDatabase.prepare(
+                connection,
+                "select from orka.held_key where group_id = ? and topic = ? and partition = ?"
+                    + " and key_hash = ? and state = 'NEEDS_ATTENTION' and lease_token is null"
+                    + " and lease_until is null",
+                partition,
+                keyHash)) {
+      try (var row = statement.executeQuery()) {
+        return row.next();
+      }
+    } catch (SQLException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  @Override
   protected boolean isWiped(GroupPartition partition, long position) {
     try (var connection = database.getConnection();
         var statement =

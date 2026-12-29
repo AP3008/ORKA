@@ -3,6 +3,7 @@ package io.github.ap3008.orka.core.internal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Keeps holds and held events. Each method is one transaction of its own: it does all of its work
@@ -47,15 +48,17 @@ public interface HoldStore {
   boolean append(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event);
 
   /**
-   * Stores an event whose first attempt failed, and puts its key on hold if it isn't yet. A new
-   * hold is due after {@code firstRetry}. If the event is already stored, whatever its state,
-   * nothing changes: a hold with no held event behind it could never be lifted.
+   * Stores an event whose first attempt failed, and puts its key on hold if it isn't yet. A hold
+   * that exists stays as it is. If the event is already stored, whatever its state, nothing
+   * changes: a hold with no held event behind it could never be lifted.
    *
    * <p>The caller has saved progress up to this event, so storing it also deletes the partition's
    * handled events before it.
    *
-   * @param error the class and message of what the handler threw; may contain customer data, so
-   *     never log it
+   * @param error the class and message of the failure, at most 1,000 characters and without NUL
+   *     characters; may contain customer data, so never log it
+   * @param firstRetry how long from now a new hold is due; or null if its key needs attention, so
+   *     that no worker claims it
    */
   void hold(
       GroupPartition partition,
@@ -63,5 +66,5 @@ public interface HoldStore {
       byte[] keyHash,
       RawEvent event,
       String error,
-      Duration firstRetry);
+      @Nullable Duration firstRetry);
 }
