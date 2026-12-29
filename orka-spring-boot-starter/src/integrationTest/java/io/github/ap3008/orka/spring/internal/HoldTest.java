@@ -206,9 +206,9 @@ class HoldTest {
   }
 
   /**
-   * G1 and G2 in the fallback. The handler doesn't run again while the database is down, because the
-   * customer may already be on hold (ADR 0008). The database fails with an exception for which Spring's own error
-   * handler would drop the event at once.
+   * G1 and G2 in the fallback. The handler doesn't run again while the database is down, because
+   * the customer may already be on hold (ADR 0008). The database fails with an exception for which
+   * Spring's own error handler would drop the event at once.
    */
   @ParameterizedTest
   @CsvSource({"RECORD, true", "RECORD, false", "BATCH, true", "BATCH, false"})
@@ -259,7 +259,7 @@ class HoldTest {
     assertThat(output)
         .contains("ORKA replaces the error handler " + DefaultErrorHandler.class.getName())
         .containsOnlyOnce("ORKA could not finish the event at position 2 of " + topic + "-0")
-        .doesNotContain("secret");
+        .doesNotContain("customer data of", "fail deposit", "boom");
   }
 
   /** G1: an event that is neither handled nor held arrives again after a restart. */
@@ -432,7 +432,7 @@ class HoldTest {
     public Connection getConnection() throws SQLException {
       if (down) {
         refusals.add(System.nanoTime());
-        throw new ClassCastException("secret");
+        throw new ClassCastException("customer data of sam");
       }
       var original = super.getConnection();
       return (Connection)

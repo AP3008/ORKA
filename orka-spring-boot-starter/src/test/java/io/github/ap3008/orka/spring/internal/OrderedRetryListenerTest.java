@@ -4,19 +4,38 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import io.github.ap3008.orka.core.internal.GroupPartition;
+import io.github.ap3008.orka.core.internal.HoldStore;
 import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.LongDeserializer;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
+import org.springframework.kafka.listener.ConsumerSeekAware;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.kafka.support.serializer.DeserializationException;
@@ -25,6 +44,18 @@ import org.springframework.kafka.support.serializer.SerializationUtils;
 class OrderedRetryListenerTest {
 
   private static final LogAccessor LOG = new LogAccessor(OrderedRetryListenerTest.class);
+  private static final TopicPartition PARTITION = new TopicPartition("payments", 0);
+
+  private final AtomicInteger handled = new AtomicInteger();
+  private final Consumer<?, ?> consumer = mock();
+  private final HoldStore store = mock();
+  private final AcknowledgingConsumerAwareMessageListener<Long, Long> listener = wrappedListener();
+
+  @BeforeEach
+  void nothingIsHeld() {
+    when(store.takeOver(any(), anyLong()))
+        .thenReturn(new HoldStore.Takeover(1, List.of(), Set.of()));
+  }
 
   /** Without both, a dead letter would lose the key or the value (ADR 0006). */
   @Test
@@ -37,7 +68,7 @@ class OrderedRetryListenerTest {
 
     var thrown =
         assertThrows(
-            DeserializationException.class, () -> wrappedListener().onMessage(record, null, null));
+            DeserializationException.class, () -> listener.onMessage(record, null, consumer));
 
     assertFalse(thrown.isKey());
     assertArrayEquals(
@@ -53,15 +84,76 @@ class OrderedRetryListenerTest {
     return SerializationUtils.getExceptionFromHeader(record, header, LOG).getData();
   }
 
+  /**
+   * G5: skipping and detecting replays both depend on the position (ADR 0009). It is the saved
+   * progress on a compacted topic, and the first event if nothing is saved or the application moved
+   * the consumer back.
+   */
+  @ParameterizedTest
+  @CsvSource({"100, 100, 100", "100, 105, 100", "100, 50, 50", ", 7, 7"})
+  void takesOverFromWhereKafkaDelivers(@Nullable Long saved, long first, long expected) {
+    when(consumer.committed(Set.of(PARTITION)))
+        .thenReturn(
+            Collections.singletonMap(
+                PARTITION, saved == null ? null : new OffsetAndMetadata(saved)));
+
+    deliver(first);
+
+    verify(store).takeOver(new GroupPartition("group", "payments", 0), expected);
+  }
+
+  /** G2: a thread that hasn't noticed that it lost its partition may still use its own owner. */
+  @Test
+  void threadsNeverShareAnOwner() throws Exception {
+    deliver(0);
+    var otherThread = new Thread(() -> deliver(0));
+    otherThread.start();
+    otherThread.join();
+    deliver(1);
+
+    verify(store, times(2)).takeOver(any(), anyLong());
+  }
+
+  /** G2: the application's rebalance listener can throw, and then only one of the two is called. */
+  @Test
+  void takesOverAgainAfterEitherHalfOfARebalance() {
+    deliver(0);
+    seekAware().onPartitionsRevoked(List.of(PARTITION));
+    deliver(1);
+    seekAware().onPartitionsAssigned(Map.of(PARTITION, 2L), null);
+    deliver(2);
+
+    verify(store, times(3)).takeOver(any(), anyLong());
+  }
+
+  /** G1: held without its raw parts, the event would lose its key and value. */
+  @Test
+  void refusesARecordThatAnInterceptorReplaced() {
+    var replaced = new ConsumerRecord<>("payments", 0, 0, 1L, 2L);
+
+    assertThrows(IllegalStateException.class, () -> listener.onMessage(replaced, null, consumer));
+    assertEquals(0, handled.get());
+  }
+
+  private void deliver(long position) {
+    var record = new ConsumerRecord<Long, Long>("payments", 0, position, null, null);
+    listener.onMessage(record, null, consumer);
+  }
+
+  private ConsumerSeekAware seekAware() {
+    return (ConsumerSeekAware) listener;
+  }
+
   @SuppressWarnings("unchecked")
-  private static AcknowledgingConsumerAwareMessageListener<Long, Long> wrappedListener() {
+  private AcknowledgingConsumerAwareMessageListener<Long, Long> wrappedListener() {
     var settings = new ContainerProperties("payments");
+    settings.setGroupId("group");
     settings.setMessageListener(
         (AcknowledgingConsumerAwareMessageListener<Long, Long>)
-            (record, acknowledgment, consumer) -> {});
+            (record, acknowledgment, consumer) -> handled.incrementAndGet());
     var factory = new DefaultKafkaConsumerFactory<Long, Long>(Map.of());
     var container = new ConcurrentMessageListenerContainer<>(factory, settings);
-    OrderedRetryListener.wrap(container, "handle");
+    OrderedRetryListener.wrap(container, "handle", store);
     return (AcknowledgingConsumerAwareMessageListener<Long, Long>)
         container.getContainerProperties().getMessageListener();
   }

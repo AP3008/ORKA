@@ -5,6 +5,7 @@ import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.PartitionOwner;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -130,7 +131,8 @@ final class OrderedRetryListener<K, V>
         store,
         new GroupPartition(group, partition.topic(), partition.partition()),
         saved == null ? first : Math.min(saved.offset(), first),
-        position -> consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position))));
+        position -> consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position))),
+        RetrySettings.DEFAULTS);
   }
 
   /** Throws what the handler threw, without the exceptions that Spring wraps around it. */
