@@ -17,7 +17,7 @@ class RetrySettingsTest {
 
   @Test
   void waitsDoubleUpToTheLongestOne() {
-    var settings = new RetrySettings(SECOND, MINUTE, 100, () -> 0);
+    var settings = new RetrySettings(SECOND, MINUTE, 100, 10_000, () -> 0);
 
     var waits = IntStream.rangeClosed(1, 99).mapToObj(settings::delayAfter).toList();
 
@@ -48,30 +48,38 @@ class RetrySettingsTest {
     assertTrue(waits.stream().anyMatch(wait -> wait.compareTo(MINUTE) < 0));
     assertTrue(waits.stream().anyMatch(wait -> wait.compareTo(MINUTE) > 0));
     assertEquals(
-        Duration.ofSeconds(72), new RetrySettings(SECOND, MINUTE, 100, () -> 1).delayAfter(7));
+        Duration.ofSeconds(72),
+        new RetrySettings(SECOND, MINUTE, 100, 10_000, () -> 1).delayAfter(7));
     assertEquals(
-        Duration.ofSeconds(48), new RetrySettings(SECOND, MINUTE, 100, () -> -1).delayAfter(7));
+        Duration.ofSeconds(48),
+        new RetrySettings(SECOND, MINUTE, 100, 10_000, () -> -1).delayAfter(7));
   }
 
   @Test
   void valuesThatAreNotAllowedAreNamed() {
-    assertRefused("initialDelay must be above 0, but is PT0S", Duration.ZERO, MINUTE, 100);
-    assertRefused("initialDelay must be above 0, but is PT-1S", SECOND.negated(), MINUTE, 100);
+    assertRefused("initialDelay must be above 0, but is PT0S", Duration.ZERO, MINUTE, 100, 1);
+    assertRefused("initialDelay must be above 0, but is PT-1S", SECOND.negated(), MINUTE, 100, 1);
     assertRefused(
         "maxDelay must be at least initialDelay (PT1M), but is PT59.999S",
         MINUTE,
         MINUTE.minusMillis(1),
-        100);
-    assertRefused("maxAttempts must be 1 or more, but is 0", SECOND, MINUTE, 0);
-    assertNull(new RetrySettings(SECOND, SECOND, 1).delayAfter(1));
+        100,
+        1);
+    assertRefused("maxAttempts must be 1 or more, but is 0", SECOND, MINUTE, 0, 1);
+    assertRefused("maxHeldPerPartition must be 1 or more, but is 0", SECOND, MINUTE, 100, 0);
+    assertNull(new RetrySettings(SECOND, SECOND, 1, 1).delayAfter(1));
   }
 
   private static void assertRefused(
-      String message, Duration initialDelay, Duration maxDelay, int maxAttempts) {
+      String message,
+      Duration initialDelay,
+      Duration maxDelay,
+      int maxAttempts,
+      int maxHeldPerPartition) {
     var refused =
         assertThrows(
             IllegalArgumentException.class,
-            () -> new RetrySettings(initialDelay, maxDelay, maxAttempts));
+            () -> new RetrySettings(initialDelay, maxDelay, maxAttempts, maxHeldPerPartition));
     assertEquals(message, refused.getMessage());
   }
 

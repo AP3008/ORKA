@@ -10,9 +10,9 @@ import org.jspecify.annotations.Nullable;
  * or none. All times come from the store's own clock. Every method must be safe to call from
  * several threads.
  *
- * <p>A method that stores something first checks the epoch, in the same transaction, and throws
- * {@link PartitionLostException} if a newer owner has taken over. Any other exception means that
- * the store failed, and that the caller can't know whether the transaction took effect.
+ * <p>Every method that takes an epoch first checks it, in the same transaction, and throws {@link
+ * PartitionLostException} if a newer owner has taken over. Any other exception means that the store
+ * failed, and that the caller can't know whether the transaction took effect.
  *
  * <p>Until the transaction of {@link #append} or {@link #hold} ends, nobody else can take over the
  * partition or lift the key's hold (ADR 0008).
@@ -30,11 +30,25 @@ public interface HoldStore {
    * @param heldKeys the hashes of all keys on hold
    * @param storedPositions the positions of all stored events at or after the saved progress,
    *     whatever their state
+   * @param heldEvents how many events of the partition are held; handled and skipped events don't
+   *     count
    */
-  record Takeover(long epoch, List<byte[]> heldKeys, Set<Long> storedPositions) {}
+  record Takeover(long epoch, List<byte[]> heldKeys, Set<Long> storedPositions, int heldEvents) {}
+
+  /**
+   * How full a partition is, and whether one event would add to that.
+   *
+   * @param heldEvents how many events of the partition are held now
+   * @param wouldAppend whether {@link #append} would store the event: its key is on hold, and the
+   *     event isn't stored yet
+   */
+  record Count(int heldEvents, boolean wouldAppend) {}
 
   /** Makes the caller the partition's owner. Raises the epoch before it reads anything. */
   Takeover takeOver(GroupPartition partition, long savedProgress);
+
+  /** Counts the partition's held events. Stores nothing. */
+  Count count(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event);
 
   /**
    * Stores an event behind the others of its key, if the key is on hold.

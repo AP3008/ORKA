@@ -110,6 +110,14 @@ class StoreRaceTest {
   }
 
   @Test
+  void g1CountWaitsForAHoldThatCommitsLate() throws Exception {
+    var count = duringAHold(REAL, store -> store.count(PARTITION, epoch, SAM, EVENT));
+
+    assertTrue(count.waited());
+    assertEquals(new HoldStore.Count(1, false), count.result());
+  }
+
+  @Test
   void g5WithForShareTheHoldAppearsAfterTheOwnerWasToldThereIsNone() throws Exception {
     var stored =
         duringAHold(CLAIM_LOCKED_FOR_SHARE, store -> store.append(PARTITION, epoch, SAM, EVENT));

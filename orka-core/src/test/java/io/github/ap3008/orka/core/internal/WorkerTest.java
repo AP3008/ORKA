@@ -62,7 +62,9 @@ class WorkerTest {
 
   @BeforeEach
   void takeOver() {
-    owner = PartitionOwner.takeOver(memory, PARTITION, 0, saved -> {}, EVERY_SECOND);
+    owner =
+        PartitionOwner.takeOver(
+            memory, PARTITION, 0, saved -> {}, EVERY_SECOND, (full, held) -> {});
   }
 
   @AfterEach
@@ -268,7 +270,7 @@ class WorkerTest {
             store,
             timing,
             this::handle,
-            new RetrySettings(SECOND, Duration.ofSeconds(60), 100, () -> 0));
+            new RetrySettings(SECOND, Duration.ofSeconds(60), 100, 10_000, () -> 0));
     failures.put(0L, 1_000);
     arrive("sam", "sam");
 
@@ -458,7 +460,7 @@ class WorkerTest {
   }
 
   private static RetrySettings everySecond(int maxAttempts) {
-    return new RetrySettings(SECOND, SECOND, maxAttempts, () -> 0);
+    return new RetrySettings(SECOND, SECOND, maxAttempts, 10_000, () -> 0);
   }
 
   private Worker worker(LeaseStore store, Timing timing, Worker.Handler handler) {

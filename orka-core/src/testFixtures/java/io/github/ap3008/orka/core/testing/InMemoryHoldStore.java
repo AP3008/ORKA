@@ -74,7 +74,17 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
     return new Takeover(
         partition.epoch,
         partition.holds.keySet().stream().map(ByteBuffer::array).toList(),
-        Set.copyOf(partition.events.tailMap(savedProgress).keySet()));
+        Set.copyOf(partition.events.tailMap(savedProgress).keySet()),
+        heldEvents(partition));
+  }
+
+  @Override
+  public synchronized Count count(GroupPartition id, long epoch, byte[] keyHash, RawEvent event) {
+    var partition = checkEpoch(id, epoch);
+    return new Count(
+        heldEvents(partition),
+        partition.holds.containsKey(ByteBuffer.wrap(keyHash))
+            && !partition.events.containsKey(event.position()));
   }
 
   @Override
@@ -226,6 +236,10 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
         .flatMap(Optional::stream)
         .filter(event -> ByteBuffer.wrap(event.keyHash()).equals(key))
         .findFirst();
+  }
+
+  private static int heldEvents(Partition partition) {
+    return (int) partition.events.values().stream().filter(Optional::isPresent).count();
   }
 
   private static void store(Partition partition, HeldEvent stored) {
