@@ -49,7 +49,7 @@ class StoreRaceTest {
   private long epoch;
 
   /** The result of the second call, and whether PostgreSQL made it wait for the first. */
-  private record Second<T>(T result, boolean waited) {}
+  private record SecondCall<T>(T result, boolean waited) {}
 
   /** The app's database may have a stricter default isolation level than the store needs. */
   @BeforeAll
@@ -83,7 +83,7 @@ class StoreRaceTest {
 
   @Test
   void g5WithoutTheClaimLockTheNewOwnerMissesTheHold() throws Exception {
-    Second<Takeover> takeover =
+    SecondCall<Takeover> takeover =
         duringAHold(CLAIM_NOT_LOCKED, store -> store.takeOver(PARTITION, 0));
 
     assertFalse(takeover.waited());
@@ -110,7 +110,7 @@ class StoreRaceTest {
     assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isPresent());
   }
 
-  private <T> Second<T> duringAHold(UnaryOperator<String> sql, Function<HoldStore, T> call)
+  private <T> SecondCall<T> duringAHold(UnaryOperator<String> sql, Function<HoldStore, T> call)
       throws Exception {
     var first = new Interceptor();
     first.sql = sql;
@@ -127,7 +127,7 @@ class StoreRaceTest {
     boolean waited = waitsForALock(calling);
     resume.countDown();
     holding.get();
-    return new Second<>(calling.get(), waited);
+    return new SecondCall<>(calling.get(), waited);
   }
 
   private void pause() {

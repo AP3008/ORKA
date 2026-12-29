@@ -8,7 +8,9 @@ import io.github.ap3008.orka.core.internal.RawEvent.Header;
 import io.github.ap3008.orka.core.testing.HeldEvent;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,17 +60,28 @@ final class TestDatabase {
     execute(database, "truncate orka.partition_claim, orka.held_key, orka.held_event");
   }
 
+  /** The SQL's parameters are the group, topic and partition, and one more. */
+  static PreparedStatement prepare(
+      Connection connection, String sql, GroupPartition partition, Object last)
+      throws SQLException {
+    var statement = connection.prepareStatement(sql);
+    statement.setString(1, partition.group());
+    statement.setString(2, partition.topic());
+    statement.setInt(3, partition.partition());
+    statement.setObject(4, last);
+    return statement;
+  }
+
   static Optional<HeldEvent> heldEvent(DataSource database, GroupPartition partition, long position)
       throws SQLException {
     try (var connection = database.getConnection();
         var statement =
-            connection.prepareStatement(
+            prepare(
+                connection,
                 "select * from orka.held_event where group_id = ? and topic = ? and partition = ?"
-                    + " and record_offset = ? and state = 'HELD'")) {
-      statement.setString(1, partition.group());
-      statement.setString(2, partition.topic());
-      statement.setInt(3, partition.partition());
-      statement.setLong(4, position);
+                    + " and record_offset = ? and state = 'HELD'",
+                partition,
+                position)) {
       try (var row = statement.executeQuery()) {
         if (!row.next()) {
           return Optional.empty();

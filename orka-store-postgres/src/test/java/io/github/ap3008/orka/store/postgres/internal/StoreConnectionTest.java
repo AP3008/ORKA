@@ -92,21 +92,20 @@ class StoreConnectionTest {
   }
 
   @Test
-  void failureStoresNothingAndDoesNotQuoteTheEvent() throws SQLException {
-    TestDatabase.execute(
-        database, "alter table orka.held_event add constraint refused check (attempts < 0)");
-    try {
-      var failure = assertThrows(IllegalStateException.class, () -> hold("sam's address"));
+  void g4FailureLeavesNoHoldBehind() throws SQLException {
+    holdRefusedByPostgres();
 
-      var log = new StringWriter();
-      failure.printStackTrace(new PrintWriter(log));
-      assertFalse(log.toString().contains("sam's address"), log::toString);
-      assertTrue(log.toString().contains("SQLSTATE 23514"), log::toString);
-      assertReturnedAsItWas(true);
-      assertEquals(List.of(), store.takeOver(PARTITION, 0).heldKeys());
-    } finally {
-      TestDatabase.execute(database, "alter table orka.held_event drop constraint refused");
-    }
+    assertReturnedAsItWas(true);
+    assertEquals(List.of(), store.takeOver(PARTITION, 0).heldKeys());
+  }
+
+  @Test
+  void failureDoesNotQuoteTheEvent() throws SQLException {
+    var log = new StringWriter();
+    holdRefusedByPostgres().printStackTrace(new PrintWriter(log));
+
+    assertFalse(log.toString().contains("sam's address"), log::toString);
+    assertTrue(log.toString().contains("SQLSTATE 23514"), log::toString);
   }
 
   @Test
@@ -126,6 +125,16 @@ class StoreConnectionTest {
     var failure = assertThrows(IllegalStateException.class, () -> hold(""));
 
     assertTrue(failure.getMessage().matches(".* SQLSTATE (57P01|08006)"), failure::getMessage);
+  }
+
+  private IllegalStateException holdRefusedByPostgres() throws SQLException {
+    TestDatabase.execute(
+        database, "alter table orka.held_event add constraint refused check (attempts < 0)");
+    try {
+      return assertThrows(IllegalStateException.class, () -> hold("sam's address"));
+    } finally {
+      TestDatabase.execute(database, "alter table orka.held_event drop constraint refused");
+    }
   }
 
   private void hold(String error) {

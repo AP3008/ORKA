@@ -105,16 +105,15 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
   protected Duration firstRetry(GroupPartition partition, byte[] keyHash) {
     try (var connection = database.getConnection();
         var statement =
-            connection.prepareStatement(
+            TestDatabase.prepare(
+                connection,
                 "select extract(epoch from next_attempt_at - (select min(held_at)"
                     + " from orka.held_event e where (e.group_id, e.topic, e.partition, e.key_hash)"
                     + " = (k.group_id, k.topic, k.partition, k.key_hash))) * 1000000"
                     + " from orka.held_key k where group_id = ? and topic = ? and partition = ?"
-                    + " and key_hash = ?")) {
-      statement.setString(1, partition.group());
-      statement.setString(2, partition.topic());
-      statement.setInt(3, partition.partition());
-      statement.setBytes(4, keyHash);
+                    + " and key_hash = ?",
+                partition,
+                keyHash)) {
       try (var row = statement.executeQuery()) {
         row.next();
         return Duration.ofNanos(row.getLong(1) * 1000);
@@ -126,11 +125,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
 
   private static void update(GroupPartition partition, String sql, Object last) {
     try (var connection = database.getConnection();
-        var statement = connection.prepareStatement(sql)) {
-      statement.setString(1, partition.group());
-      statement.setString(2, partition.topic());
-      statement.setInt(3, partition.partition());
-      statement.setObject(4, last);
+        var statement = TestDatabase.prepare(connection, sql, partition, last)) {
       statement.executeUpdate();
     } catch (SQLException e) {
       throw new AssertionError(e);
