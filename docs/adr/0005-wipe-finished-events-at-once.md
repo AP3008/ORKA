@@ -1,6 +1,6 @@
 # Wipe finished events at once and keep only their position
 
-Held events contain customer data, but after an event is handled ORKA only needs its position, to recognise it if Kafka delivers it again. The key, its hash, the value, headers and error text are wiped in the same transaction that marks the event handled. Once the partition's progress has passed the leftover row, it is deleted when the next event of that partition is stored, because Kafka won't deliver the old one again unless someone starts a replay.
+Held events contain customer data, but after an event is handled ORKA only needs its position, to recognise it if Kafka delivers it again. The key, its hash, the value, headers, timestamp and error text are wiped in the same transaction that marks the event handled. Once the partition's progress has passed the leftover row, it is deleted when the next event of that partition is stored, because Kafka won't deliver the old one again unless someone starts a replay.
 
 ## Consequences
 
