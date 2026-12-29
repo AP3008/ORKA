@@ -50,7 +50,7 @@ class RandomRunsSafeguardTest {
 
     @Override
     public Lease succeeded(Lease lease, Duration leaseForNext) {
-      boolean lifts = countHeld(lease) == 1;
+      boolean lifts = isLast(lease);
       run.pause();
       var next = super.succeeded(lease, leaseForNext);
       if (next == null || !lifts) {
@@ -60,17 +60,18 @@ class RandomRunsSafeguardTest {
       return null;
     }
 
-    private long countHeld(Lease lease) {
+    private boolean isLast(Lease lease) {
       return memory.heldEvents(lease.partition()).stream()
           .filter(held -> Arrays.equals(held.keyHash(), lease.keyHash()))
-          .count();
+          .allMatch(held -> held.event().position() == lease.event().position());
     }
   }
 
   /**
-   * Behaves like an owner that adds a key to its list only after the hold's answer. An owner asks
-   * for an event that it has just held only if that answer was lost, and this version wouldn't ask:
-   * it would run the handler. Being told that there is no hold makes the real owner do the same.
+   * Behaves like an owner that adds a key to its list only after the hold's answer. The real owner
+   * appends an event that it has just held only if that answer was lost. This version wouldn't
+   * append it: it would run the handler. An answer that there is no hold makes the real owner do
+   * so.
    */
   private static final class KeyAddedAfterTheAnswer extends InterceptedStore {
     private long epoch;

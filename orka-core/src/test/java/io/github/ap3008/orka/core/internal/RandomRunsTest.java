@@ -17,7 +17,10 @@ class RandomRunsTest {
     RandomRuns.check(
         ":orka-core:test --tests '*.RandomRunsTest'",
         10_000,
-        Set.of(Happening.COMMITTED_LATE),
+        Set.of(
+            Happening.STORED_LATE,
+            Happening.OTHER_COMMITTED_LATE,
+            Happening.BLOCKED_BY_OPEN_TRANSACTION),
         InMemoryRandomRunStore::new);
   }
 

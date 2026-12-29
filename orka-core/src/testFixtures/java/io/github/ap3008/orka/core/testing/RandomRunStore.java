@@ -35,6 +35,11 @@ public interface RandomRunStore {
     throw new UnsupportedOperationException();
   }
 
+  /** Whether a call failed because it needed the locks of the open transaction. */
+  default boolean isLockTimeout(RuntimeException failure) {
+    return false;
+  }
+
   /** Commits the transaction that was kept open. */
   default void commitLate() {
     throw new UnsupportedOperationException();

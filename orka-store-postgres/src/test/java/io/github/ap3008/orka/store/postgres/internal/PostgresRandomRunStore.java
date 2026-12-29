@@ -101,6 +101,11 @@ final class PostgresRandomRunStore implements RandomRunStore {
   }
 
   @Override
+  public boolean isLockTimeout(RuntimeException failure) {
+    return failure.getMessage().endsWith("SQLSTATE 55P03");
+  }
+
+  @Override
   public void commitLate() {
     try {
       open.commit();

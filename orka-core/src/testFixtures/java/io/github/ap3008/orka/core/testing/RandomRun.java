@@ -56,6 +56,13 @@ import java.util.function.Supplier;
  *   <li>it is a worker's, and another worker has claimed the key since. An expired lease is not
  *       enough.
  * </ul>
+ *
+ * <p>A worker that claims a key whose lease is still live fails the run at once. Otherwise broken
+ * leases would only lead to more runs that are left out.
+ *
+ * <p><b>What these runs can't show:</b> a store call that waits for another one and then goes on,
+ * because it fails instead; and a worker that gives up its lease after 100 events, because a run
+ * has at most 22.
  */
 public final class RandomRun {
 
@@ -67,8 +74,11 @@ public final class RandomRun {
     FREEZE,
     LEASE_EXPIRED_WHILE_RUNNING,
     STORE_CALL_FAILED,
-    ANSWER_LOST,
-    COMMITTED_LATE,
+    STORED_BUT_ANSWER_LOST,
+    OTHER_ANSWER_LOST,
+    STORED_LATE,
+    OTHER_COMMITTED_LATE,
+    BLOCKED_BY_OPEN_TRANSACTION,
     PROGRESS_SAVED_AFTER_EVENT,
     PROGRESS_REFUSED,
     PARTITION_LOST,
@@ -113,7 +123,7 @@ public final class RandomRun {
   private static final double FEW_ATTEMPTS = 0.25;
   private static final double CRASHES = 0.01;
   private static final double TAKEN_OVER = 0.01;
-  private static final double LEASES_EXPIRE = 0.01;
+  private static final double LEASES_EXPIRE = 0.03;
   private static final double STORE_CALL_GOES_WRONG = 0.15;
   private static final double COMMITS_LATE = 0.04;
   private static final double SAVES_PROGRESS = 0.5;
@@ -147,6 +157,7 @@ public final class RandomRun {
     final Semaphore turn = new Semaphore(0);
     BooleanSupplier ready = () -> true;
     boolean killed;
+    boolean runsHandler;
     boolean ended;
 
     /** Null unless this is a worker that has claimed a key. */
@@ -169,7 +180,10 @@ public final class RandomRun {
     private static final long serialVersionUID = 1L;
   }
 
-  /** The process died. An error, so that neither the owner nor the worker handles it. */
+  /**
+   * The process died. The owner and the worker take it for a failure if the handler throws it, but
+   * then their next call throws it again.
+   */
   private static final class Crash extends Error {
     private static final long serialVersionUID = 1L;
   }
@@ -177,6 +191,16 @@ public final class RandomRun {
   private static final class HandlerFailed extends Exception {
     private static final long serialVersionUID = 1L;
   }
+
+  /** What a store call did, for the counts. */
+  private enum Change {
+    NOTHING,
+    STORED_EVENT,
+    OTHER
+  }
+
+  /** The last claim of a key, as the store must see it. */
+  private record LiveLease(UUID token, Instant until) {}
 
   private static final class StoreFailed extends RuntimeException {
     private static final long serialVersionUID = 1L;
@@ -204,7 +228,7 @@ public final class RandomRun {
   /** Who does this step, for the history. */
   private String who = "";
 
-  private Throwable broken;
+  private Throwable unexpected;
 
   private Instant now = Instant.EPOCH;
   private boolean calm;
@@ -212,10 +236,14 @@ public final class RandomRun {
   private long progress;
   private Instance current;
   private int started;
-  private int lastTakenOver;
 
-  /** The token of the last claim of each key, until its worker has given it up. */
-  private final Map<ByteBuffer, UUID> leases = new HashMap<>();
+  /** The instance whose epoch is the highest, and the last started one that has taken over. */
+  private int epochHolder;
+
+  private int newestOwner;
+
+  /** The last claim of each key, until its worker has given it up. */
+  private final Map<ByteBuffer, LiveLease> leases = new HashMap<>();
 
   /** What the transaction that is still open changes, or null if there is none. */
   private Runnable lateEffect;
@@ -235,7 +263,12 @@ public final class RandomRun {
 
   /** Runs one seed until every event is handled or held. */
   public static Result of(long seed, Function<RandomRun, RandomRunStore> store) {
-    return new RandomRun(seed, store).run();
+    var run = new RandomRun(seed, store);
+    try {
+      return run.run();
+    } catch (Throwable failure) {
+      throw new AssertionError("Seed " + seed + "\n" + String.join("\n", run.history), failure);
+    }
   }
 
   /** The simulated time. */
@@ -268,7 +301,7 @@ public final class RandomRun {
     }
     for (int step = 0; !isFinished(step); step++) {
       if (step == MOST_STEPS_TO_FINISH) {
-        throw new AssertionError("Not everything finished. " + result());
+        throw new AssertionError("Not everything finished");
       }
       step();
     }
@@ -298,7 +331,7 @@ public final class RandomRun {
     if (report.repeats() > 0) {
       happenings.put(Happening.REPEATED, report.repeats());
     }
-    return new Result(seed, report, stranded, happenings, history);
+    return new Result(seed, report, stranded, new EnumMap<>(happenings), List.copyOf(history));
   }
 
   private void disturb() {
@@ -324,10 +357,13 @@ public final class RandomRun {
       start();
     }
     if (chance(LEASES_EXPIRE)) {
-      var leased = actors().stream().filter(actor -> actor.renewal != null).toList();
-      if (!leased.isEmpty()) {
+      boolean isAnyRunning =
+          actors().stream().anyMatch(actor -> actor.renewal != null && actor.runsHandler);
+      if (isAnyRunning) {
         now = now.plus(LONGER_THAN_A_LEASE);
-        leased.forEach(actor -> actor.nextRenewal = now.plus(actor.renewEvery));
+        actors().stream()
+            .filter(actor -> actor.renewal != null)
+            .forEach(actor -> actor.nextRenewal = now.plus(actor.renewEvery));
         who = "every lease";
         note(Happening.LEASE_EXPIRED_WHILE_RUNNING, "expires");
       }
@@ -356,7 +392,7 @@ public final class RandomRun {
             }
           } catch (Throwable failure) {
             if (!(failure instanceof Crash)) {
-              broken = failure;
+              unexpected = failure;
             }
           }
           actor.ended = true;
@@ -364,7 +400,7 @@ public final class RandomRun {
         });
   }
 
-  /** Unwinds the instance's threads. None of them can change anything on the way. */
+  /** Unwinds the instance's threads. None of them can change the store or progress. */
   private void kill(Instance instance) {
     instances.remove(instance);
     for (var actor : instance.actors) {
@@ -404,8 +440,8 @@ public final class RandomRun {
     actor.turn.release();
     stepDone.acquireUninterruptibly();
     running = null;
-    if (broken != null) {
-      throw new AssertionError("Seed " + seed + "\n" + String.join("\n", history), broken);
+    if (unexpected != null) {
+      throw new AssertionError("A process ended", unexpected);
     }
   }
 
@@ -460,7 +496,10 @@ public final class RandomRun {
     }
   }
 
-  /** Returns once Kafka has refused to save progress for an instance that isn't current. */
+  /**
+   * Returns once Kafka has refused to save progress, because this instance is no longer current.
+   * Until then, an instance that was replaced doesn't know it and carries on.
+   */
   private void deliver(Instance instance, PartitionOwner owner, long from) {
     long position = from;
     while (true) {
@@ -469,14 +508,16 @@ public final class RandomRun {
       waitUntil(() -> next < arrived);
       var event = event(next);
       try {
-        owner.arrived(event, () -> handle(event, () -> lastTakenOver > instance.number));
+        owner.arrived(event, () -> handle(event, () -> newestOwner > instance.number));
         position++;
         if (chance(SAVES_PROGRESS)) {
           saveProgress(instance, position);
           count(Happening.PROGRESS_SAVED_AFTER_EVENT);
         }
-      } catch (FallbackException | ProgressRefused failure) {
-        if (instance != current) {
+      } catch (ProgressRefused replaced) {
+        return;
+      } catch (FallbackException failure) {
+        if (failure.getCause() instanceof ProgressRefused) {
           return;
         }
         waitFor(POLL);
@@ -508,7 +549,7 @@ public final class RandomRun {
             partition.topic(),
             (unused, event) -> {
               var lease = actor.lease;
-              handle(event, () -> !lease.token().equals(leases.get(key(lease))));
+              handle(event, () -> !isCurrent(lease));
             },
             new SimulatedTiming(actor),
             settings);
@@ -532,10 +573,12 @@ public final class RandomRun {
     var start = now;
     note("starts event " + event.position());
     boolean succeeded = false;
+    running.runsHandler = true;
     try {
       pause();
       succeeded = calm || !chance(HANDLER_FAILS);
     } finally {
+      running.runsHandler = false;
       boolean lost = ownershipLost.getAsBoolean();
       var arrival = log.get((int) event.position());
       runs.add(new Run(arrival, start, now, succeeded, lost));
@@ -557,14 +600,16 @@ public final class RandomRun {
   }
 
   /**
-   * One store call, which is one step. It can fail before it does anything, or take effect with its
-   * answer lost. Where the store supports it, it can also commit after its caller was told that it
-   * failed. Until then, a call that needs the same rows fails too, as if it had waited too long.
+   * One store call. Its caller pauses first, so it is one step. It can fail before it does
+   * anything, or take effect with its answer lost. Where the store supports it, it can also commit
+   * after its caller was told that it failed. Until then, a call that needs the same rows fails
+   * too, as if it had waited too long.
    *
-   * @param effect what the call changes for this simulation, once it has committed
+   * @param change what the call did, given its result
+   * @param effect what it changes for this simulation, once it has committed
    */
-  private <T> T call(String name, Supplier<T> transaction, Consumer<T> effect) {
-    pause();
+  private <T> T call(
+      String name, Supplier<T> transaction, Function<T, Change> change, Consumer<T> effect) {
     boolean goesWrong = !calm && chance(STORE_CALL_GOES_WRONG);
     if (goesWrong && chance(1 / 3.0)) {
       note(Happening.STORE_CALL_FAILED, name + " fails");
@@ -579,23 +624,37 @@ public final class RandomRun {
       result = transaction.get();
     } catch (PartitionLostException lost) {
       note(Happening.PARTITION_LOST, name + " finds the partition lost");
+      if (epochHolder == running.instance.number) {
+        throw new AssertionError("Nobody else has taken over", lost);
+      }
       throw lost;
     } catch (RuntimeException failure) {
-      if (lateEffect == null) {
+      if (lateEffect == null || !store.isLockTimeout(failure)) {
         throw new AssertionError(name + " failed on its own", failure);
       }
-      note(Happening.STORE_CALL_FAILED, name + " fails behind the open transaction");
+      note(Happening.BLOCKED_BY_OPEN_TRANSACTION, name + " fails behind the open transaction");
       throw new StoreFailed();
     }
-    if (late) {
-      lateEffect = () -> effect.accept(result);
+    var changed = change.apply(result);
+    boolean stored = changed == Change.STORED_EVENT;
+    if (late && changed == Change.NOTHING) {
+      store.commitLate();
+    } else if (late) {
+      lateEffect =
+          () -> {
+            count(stored ? Happening.STORED_LATE : Happening.OTHER_COMMITTED_LATE);
+            effect.accept(result);
+          };
       note(name + " fails, and will commit late");
       throw new StoreFailed();
     }
     note(name);
     effect.accept(result);
     if (goesWrong) {
-      note(Happening.ANSWER_LOST, name + " took effect, but its answer is lost");
+      note(name + " doesn't get its answer");
+      if (changed != Change.NOTHING) {
+        count(stored ? Happening.STORED_BUT_ANSWER_LOST : Happening.OTHER_ANSWER_LOST);
+      }
       throw new StoreFailed();
     }
     return result;
@@ -604,9 +663,14 @@ public final class RandomRun {
   private void commitLate() {
     who = "the open transaction";
     store.commitLate();
-    note(Happening.COMMITTED_LATE, "commits");
+    note("commits");
     lateEffect.run();
     lateEffect = null;
+  }
+
+  private boolean isCurrent(Lease lease) {
+    var last = leases.get(key(lease));
+    return last != null && last.token().equals(lease.token());
   }
 
   private static ByteBuffer key(Lease lease) {
@@ -659,18 +723,25 @@ public final class RandomRun {
 
     @Override
     public Takeover takeOver(GroupPartition id, long savedProgress) {
+      pause();
       int instance = running.instance.number;
       return call(
           "taking over from " + savedProgress,
           () -> store.holdStore().takeOver(id, savedProgress),
-          takeover -> lastTakenOver = Math.max(lastTakenOver, instance));
+          takeover -> Change.OTHER,
+          takeover -> {
+            epochHolder = instance;
+            newestOwner = Math.max(newestOwner, instance);
+          });
     }
 
     @Override
     public boolean append(GroupPartition id, long epoch, byte[] keyHash, RawEvent event) {
+      pause();
       return call(
           "appending event " + event.position(),
           () -> store.holdStore().append(id, epoch, keyHash, event),
+          stored -> stored ? Change.STORED_EVENT : Change.NOTHING,
           stored -> note(stored ? "has stored it" : "finds no hold"));
     }
 
@@ -682,28 +753,39 @@ public final class RandomRun {
         RawEvent event,
         String error,
         Duration firstRetry) {
+      pause();
       call(
           "holding event " + event.position(),
           () -> {
             store.holdStore().hold(id, epoch, keyHash, event, error, firstRetry);
             return true;
           },
+          held -> Change.STORED_EVENT,
           held -> {});
     }
   }
 
+  /** A lease runs from the time of the call, even if that commits late. */
   private final class UnreliableLeaseStore implements LeaseStore {
 
     @Override
     public Lease claim(String group, String topic, Duration length) {
+      pause();
+      var claimedAt = now;
       var lease =
           call(
               "claiming",
               () -> store.leaseStore().claim(group, topic, length),
+              claimed -> claimed == null ? Change.NOTHING : Change.OTHER,
               claimed -> {
                 if (claimed != null) {
-                  leases.put(key(claimed), claimed.token());
                   note("has claimed event " + claimed.event().position());
+                  var last =
+                      leases.put(
+                          key(claimed), new LiveLease(claimed.token(), claimedAt.plus(length)));
+                  if (last != null && last.until().isAfter(claimedAt)) {
+                    throw new AssertionError("The key's lease is still live");
+                  }
                 }
               });
       running.lease = lease;
@@ -712,25 +794,30 @@ public final class RandomRun {
 
     @Override
     public void renew(Lease lease, Duration length) {
+      var until = now.plus(length);
       call(
           "renewing the lease for event " + lease.event().position(),
           () -> {
             store.leaseStore().renew(lease, length);
             return true;
           },
-          renewed -> {});
+          renewed -> Change.OTHER,
+          renewed -> extend(lease, until));
     }
 
     @Override
     public Lease succeeded(Lease lease, Duration leaseForNext) {
+      pause();
+      var calledAt = now;
       var next =
           call(
               "recording the success of event " + lease.event().position(),
               () -> store.leaseStore().succeeded(lease, leaseForNext),
+              following -> Change.OTHER,
               following -> {
-                if (following == null
-                    && leases.remove(key(lease), lease.token())
-                    && leaseForNext != null) {
+                if (following != null) {
+                  extend(lease, calledAt.plus(leaseForNext));
+                } else if (giveUp(lease) && leaseForNext != null) {
                   note(Happening.HOLD_LIFTED, "has lifted the hold");
                 }
               });
@@ -740,17 +827,29 @@ public final class RandomRun {
 
     @Override
     public void failed(Lease lease, String error, Duration delay) {
+      pause();
       call(
           "recording the failure of event " + lease.event().position(),
           () -> {
             store.leaseStore().failed(lease, error, delay);
             return true;
           },
+          recorded -> Change.OTHER,
           recorded -> {
-            if (leases.remove(key(lease), lease.token()) && delay == null) {
+            if (giveUp(lease) && delay == null) {
               note(Happening.NEEDS_ATTENTION, "has used up its attempts");
             }
           });
+    }
+
+    private void extend(Lease lease, Instant until) {
+      if (isCurrent(lease)) {
+        leases.put(key(lease), new LiveLease(lease.token(), until));
+      }
+    }
+
+    private boolean giveUp(Lease lease) {
+      return isCurrent(lease) && leases.remove(key(lease)) != null;
     }
   }
 }

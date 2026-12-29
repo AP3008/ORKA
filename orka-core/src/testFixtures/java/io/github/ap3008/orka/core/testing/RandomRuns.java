@@ -12,9 +12,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
- * Checks many {@link RandomRun}s, several at once, one seed after another. The system property
- * {@code orka.random.seed} is the first seed (1 by default) and {@code orka.random.runs} is how
- * many follow.
+ * Checks many {@link RandomRun}s with consecutive seeds, several at once. The system property
+ * {@code orka.random.seed} is the first seed (1 by default) and {@code orka.random.runs} is the
+ * number of runs.
  *
  * <p>A failure prints its seed, its full history and the command that runs that seed again. For
  * seed 42 in memory, and on PostgreSQL:
@@ -31,14 +31,14 @@ public final class RandomRuns {
   private RandomRuns() {}
 
   /**
-   * Fails if any run breaks a guarantee, or if something never happened in all of them. The second
+   * Fails if any run breaks a guarantee, or if something didn't happen in any of them. The second
    * check is left out if there are fewer runs than by default.
    *
-   * @param test the Gradle task and the test class, for the command that replays a seed
+   * @param gradleTest the Gradle task and the test class, for the command that replays a seed
    * @param impossible what can't happen on this store
    */
   public static void check(
-      String test,
+      String gradleTest,
       int runsByDefault,
       Set<Happening> impossible,
       Function<RandomRun, RandomRunStore> store) {
@@ -67,7 +67,7 @@ public final class RandomRuns {
       var failure = failures.firstEntry();
       throw new AssertionError(
           "Run this seed again with: ./gradlew "
-              + test
+              + gradleTest
               + " -Dorka.random.seed="
               + failure.getKey()
               + " -Dorka.random.runs=1",
@@ -76,7 +76,7 @@ public final class RandomRuns {
     var time = Duration.ofNanos(System.nanoTime() - start);
     System.out.printf(
         "RANDOM RUNS: %d with %s, first seed %d, took %.1f s: %s%n",
-        runs, test, first, time.toMillis() / 1000.0, total);
+        runs, gradleTest, first, time.toMillis() / 1000.0, total);
     var missing = EnumSet.allOf(Happening.class);
     missing.removeAll(total.keySet());
     missing.removeAll(impossible);
