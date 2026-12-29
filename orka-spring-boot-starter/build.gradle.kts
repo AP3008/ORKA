@@ -1,7 +1,13 @@
 dependencies {
     api(project(":orka-core"))
     implementation(project(":orka-store-postgres"))
+    compileOnly(platform(libs.spring.boot.dependencies))
+    compileOnly(libs.spring.boot.starter.kafka)
+
+    testImplementation(libs.spring.boot.starter.kafka)
+    testImplementation(libs.spring.boot.starter.test)
 
     "integrationTestImplementation"(libs.kafka.clients)
+    "integrationTestImplementation"(libs.spring.boot.starter.jackson)
     "integrationTestImplementation"(libs.testcontainers.kafka)
 }
