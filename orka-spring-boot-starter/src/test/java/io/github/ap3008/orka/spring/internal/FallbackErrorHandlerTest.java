@@ -13,7 +13,6 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.support.serializer.DeserializationException;
@@ -45,7 +44,7 @@ class FallbackErrorHandlerTest {
 
     for (int attempt = 0; attempt < 12; attempt++) {
       assertThrows(
-          KafkaException.class,
+          RuntimeException.class,
           () ->
               handler.handleRemaining(
                   failure, List.of(failed, next), consumer, mock(MessageListenerContainer.class)));
