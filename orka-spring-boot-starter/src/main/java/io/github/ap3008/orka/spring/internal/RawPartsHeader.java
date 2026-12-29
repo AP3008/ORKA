@@ -48,12 +48,14 @@ final class RawPartsHeader implements Header {
    * Removes the raw parts from a record. Kafka calls no deserializer if key and value are both
    * null, so nothing is attached then and the raw parts are made here.
    *
-   * @return null if the raw parts were already taken, which happens when an error handler that does
-   *     not seek delivers the same record object again
+   * @return null if the raw parts are missing, which happens when a {@code RecordInterceptor}
+   *     returns another record without the headers
    */
   static @Nullable RawPartsHeader take(ConsumerRecord<?, ?> record) {
     var attached = remove(record.headers());
     if (attached != null
+        || record.key() != null
+        || record.value() != null
         || record.serializedKeySize() != ConsumerRecord.NULL_SIZE
         || record.serializedValueSize() != ConsumerRecord.NULL_SIZE) {
       return attached;
