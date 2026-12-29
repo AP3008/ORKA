@@ -2,6 +2,7 @@ package io.github.ap3008.orka.core.internal;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -198,7 +199,7 @@ class HoldLimitTest {
   @Test
   void g1EventWhoseAnswerWasLostIsCountedOnceAndNeedsNoRoom() {
     holdSam(3);
-    loseTheAnswer(3, "sam");
+    loseTheAnswer(3);
     arrive(3, "sam");
     for (long position = 4; position < 7; position++) {
       arrive(position, "sam");
@@ -207,12 +208,44 @@ class HoldLimitTest {
     arrive(7, "sam");
     assertEquals(List.of(8), reports);
     arrive(8, "sam");
-    loseTheAnswer(9, "sam");
+    loseTheAnswer(9);
 
     arrive(9, "sam");
 
     assertRefused(10, "sam");
     assertEquals(10, heldEvents());
+  }
+
+  @Test
+  void g1EventWhoseAnswerWasLostIsNotCountedTwiceForTheReport() {
+    holdSam(7);
+    loseTheAnswer(7);
+    memory.finish(PARTITION, 0);
+
+    arrive(7, "sam");
+
+    assertEquals(7, heldEvents());
+    assertEquals(List.of(), reports);
+  }
+
+  @Test
+  void g2EventRunsIfItsHoldIsLiftedRightAfterTheCount() {
+    failing.add(0L);
+    arrive(0, "priya");
+    failing.add(1L);
+    for (long position = 1; position <= 8; position++) {
+      arrive(position, "sam");
+    }
+    store.after =
+        () -> {
+          store.after = () -> {};
+          memory.finish(PARTITION, 0);
+        };
+
+    arrive(9, "priya");
+
+    assertEquals(List.of(0L, 1L, 9L), runs());
+    assertEquals(8, heldEvents());
   }
 
   @Test
@@ -245,14 +278,14 @@ class HoldLimitTest {
   }
 
   /** The store's last call for this event takes effect, but the owner never hears of it. */
-  private void loseTheAnswer(long position, String key) {
+  private void loseTheAnswer(long position) {
     store.after =
         () -> {
           if (memory.heldEvent(PARTITION, position).isPresent()) {
             breakDown();
           }
         };
-    assertThrows(FallbackException.class, () -> arrive(position, key));
+    assertThrows(FallbackException.class, () -> arrive(position, "sam"));
     store.after = () -> {};
   }
 
@@ -262,7 +295,7 @@ class HoldLimitTest {
 
   private void assertRefused(long position, String key) {
     var refused = assertThrows(FallbackException.class, () -> arrive(position, key));
-    assertEquals(null, refused.getCause());
+    assertNull(refused.getCause());
   }
 
   private void arrive(long position, String key) {

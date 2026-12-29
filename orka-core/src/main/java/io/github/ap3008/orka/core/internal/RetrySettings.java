@@ -6,12 +6,14 @@ import java.util.function.DoubleSupplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * When a failed event is retried, when ORKA stops retrying it, and how many events may wait for
- * that. Immutable, so listeners and threads can share it.
+ * When a failed event is retried, when ORKA stops retrying it, and how many events a partition may
+ * hold. Immutable, so listeners and threads can share it.
  */
 public final class RetrySettings {
 
-  /** 1 s, doubling up to 60 s, and 100 attempts: about 94 minutes. 10,000 held events. */
+  /**
+   * 1 s, doubling up to 60 s, and 100 attempts: about 94 minutes. 10,000 held events per partition.
+   */
   public static final RetrySettings DEFAULTS =
       new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100, 10_000);
 

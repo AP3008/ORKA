@@ -70,7 +70,7 @@ public final class PartitionOwner {
   private final LimitListener limitListener;
 
   /** 80% of the limit, rounded up. */
-  private final int almostFull;
+  private final int almostFullAt;
 
   private final long epoch;
   private final Set<Long> storedPositions;
@@ -101,11 +101,11 @@ public final class PartitionOwner {
     this.saveProgress = saveProgress;
     this.settings = settings;
     this.limitListener = limitListener;
-    this.almostFull = (int) Math.ceilDiv(settings.maxHeldPerPartition() * 4L, 5);
+    this.almostFullAt = (int) Math.ceilDiv(settings.maxHeldPerPartition() * 4L, 5);
     this.epoch = takeover.epoch();
     this.storedPositions = Set.copyOf(takeover.storedPositions());
     takeover.heldKeys().forEach(key -> heldKeys.add(ByteBuffer.wrap(key)));
-    counted(takeover.heldEvents());
+    updateHeldEvents(takeover.heldEvents());
   }
 
   /**
@@ -152,7 +152,7 @@ public final class PartitionOwner {
       }
       if (afterSavingProgress(event, () -> store.append(partition, epoch, keyHash, event))) {
         if (needsRoom) {
-          counted(heldEvents + 1);
+          updateHeldEvents(heldEvents + 1);
         }
         return;
       }
@@ -170,27 +170,27 @@ public final class PartitionOwner {
             store.hold(partition, epoch, keyHash, event, failure.error(), firstRetry);
             return true;
           });
-      counted(heldEvents + 1);
+      updateHeldEvents(heldEvents + 1);
     }
   }
 
   /**
-   * Counts in the store if one more event would make the partition almost full. That is before
-   * every event to be held from then on, so that a refusal and a report are never based on an old
-   * number.
+   * Counts in the store if one more event would make the partition almost full. As long as that is
+   * so, it counts before every event to be held, so that a refusal and a report are never based on
+   * an old number.
    *
    * @return false if appending the event is sure to add nothing, because its key is no longer on
    *     hold, or because it was stored by a call whose answer was lost
    */
   private boolean countIfAlmostFull(byte[] keyHash, RawEvent event) {
-    if (heldEvents + 1 < almostFull) {
+    if (heldEvents + 1 < almostFullAt) {
       return true;
     }
     var count =
         orFallback(
             () -> store.count(partition, epoch, keyHash, event),
             "Could not count the held events of " + partition);
-    counted(count.heldEvents());
+    updateHeldEvents(count.heldEvents());
     return count.wouldAppend();
   }
 
@@ -208,10 +208,10 @@ public final class PartitionOwner {
     }
   }
 
-  private void counted(int held) {
+  private void updateHeldEvents(int held) {
     heldEvents = held;
-    boolean report = held >= almostFull && !reportedAlmostFull;
-    reportedAlmostFull = held >= almostFull;
+    boolean report = held >= almostFullAt && !reportedAlmostFull;
+    reportedAlmostFull = held >= almostFullAt;
     if (report) {
       limitListener.almostFull(partition, held);
     }
