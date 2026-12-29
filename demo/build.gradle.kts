@@ -1,3 +1,14 @@
 dependencies {
     implementation(project(":orka-spring-boot-starter"))
+    implementation(platform(libs.spring.boot.dependencies))
+    implementation(libs.spring.boot.starter.jackson)
+    implementation(libs.spring.boot.starter.jdbc)
+    implementation(libs.spring.boot.starter.kafka)
+    runtimeOnly(libs.postgresql)
+
+    "integrationTestImplementation"(libs.spring.boot.starter.jdbc)
+    "integrationTestImplementation"(libs.spring.boot.starter.test)
+    "integrationTestImplementation"(libs.spring.boot.testcontainers)
+    "integrationTestImplementation"(libs.testcontainers.kafka)
+    "integrationTestImplementation"(libs.testcontainers.postgresql)
 }
