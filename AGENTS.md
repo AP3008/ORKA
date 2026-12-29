@@ -24,6 +24,7 @@ Issues live in Linear, in the ORKA project of the ADA team, managed with the Lin
 
 - Javadoc is allowed anywhere.
 - Don't annotate code with inline comments (`//` or `/* */`). Keep information and decisions in docs and issue boards.
+- When a change matters to users, add an entry under "Unreleased" in `CHANGELOG.md`.
 
 ### Triage labels
 
