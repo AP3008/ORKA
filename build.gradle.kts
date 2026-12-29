@@ -77,5 +77,10 @@ configure(listOf(project(":orka-spring-boot-starter"), project(":demo"))) {
         group = "verification"
         testClassesDirs = integrationTest.output.classesDirs
         classpath = integrationTest.runtimeClasspath
+        addTestOutputListener { _, event ->
+            if (event.message.startsWith("TRADE-OFF:")) {
+                logger.lifecycle(event.message.trimEnd())
+            }
+        }
     }
 }

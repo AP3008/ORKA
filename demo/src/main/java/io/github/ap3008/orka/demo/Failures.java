@@ -25,6 +25,11 @@ public class Failures {
     windows.add(new Window(customer, from, until, delay));
   }
 
+  /** Ends the customer's failures now, whatever windows were chosen. */
+  public void end(String customer) {
+    windows.removeIf(window -> window.customer().equals(customer));
+  }
+
   void failIfChosen(String customer, Instant startTime) throws InterruptedException {
     for (var window : windows) {
       if (window.customer().equals(customer)
