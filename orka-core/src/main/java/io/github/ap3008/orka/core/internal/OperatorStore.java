@@ -5,8 +5,8 @@ import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The operator's half of the store: which keys are on hold. All times come from the store's own
- * clock, and every method is safe to call from several threads.
+ * The operator's half of the store: which keys are on hold, and retries on demand. All times come
+ * from the store's own clock, and every method is safe to call from several threads.
  */
 public interface OperatorStore {
 
@@ -14,6 +14,16 @@ public interface OperatorStore {
   enum State {
     WAITING,
     NEEDS_ATTENTION
+  }
+
+  /** What a retry on demand did. */
+  enum Retry {
+    /** The key is due now. */
+    DUE,
+    /** Nothing changed, because a worker has a live lease on the key. */
+    RUNNING,
+    /** Nothing changed, because the key is not on hold (any more). */
+    NOT_ON_HOLD
   }
 
   /**
@@ -60,4 +70,26 @@ public interface OperatorStore {
    */
   List<HeldKey> list(
       String group, String topic, boolean onlyNeedsAttention, @Nullable HeldKey after, int limit);
+
+  /**
+   * Makes a held key due now, also if it needs attention, and sets the attempts of its oldest held
+   * event back to 0. The error of the last failure stays. A key that is already due keeps its place
+   * among the due keys.
+   *
+   * <p>A live lease is never taken away. An expired one is lost, so the result of a worker that
+   * still has it is not recorded and can't undo this. As after any lost lease, that worker's event
+   * may run twice.
+   */
+  Retry retry(GroupPartition partition, byte[] keyHash);
+
+  /**
+   * Does the same as {@link #retry} for every key of a group and topic that was on hold when this
+   * was called. Unlike the other methods it uses several transactions, so that no owner or worker
+   * waits for all of the keys. If it throws, some keys may be due already. Repeating it is
+   * harmless.
+   *
+   * @return how many keys are due now because of this call, without those that were running, which
+   *     are left alone
+   */
+  int retryAll(String group, String topic);
 }

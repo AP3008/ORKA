@@ -13,10 +13,16 @@ import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.OperatorStore.HeldKey;
+import io.github.ap3008.orka.core.internal.OperatorStore.Retry;
 import io.github.ap3008.orka.core.internal.OperatorStore.State;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
+import io.github.ap3008.orka.core.internal.Timing;
+import io.github.ap3008.orka.core.internal.Worker;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +42,19 @@ public abstract class OperatorStoreContract {
   private static final byte[] PRIYA = {2, 2};
   private static final byte[] NOOR = {(byte) 0xff};
   private static final String ERROR = "java.io.IOException: down";
+
+  private static final Timing NEVER_WAITS =
+      new Timing() {
+        @Override
+        public Runnable every(Duration interval, Runnable action) {
+          return () -> {};
+        }
+
+        @Override
+        public void sleep(Duration duration) {
+          throw new AssertionError("The store failed");
+        }
+      };
 
   protected abstract HoldStore holds();
 
@@ -160,6 +179,155 @@ public abstract class OperatorStoreContract {
     assertEquals(List.of(1L, 2L), listed("payments", "transfers", false));
     assertEquals(List.of(2L), listed("payments", "transfers", true));
     assertEquals(List.of(3L), listed("other", "transfers", false));
+  }
+
+  @Test
+  void g1KeyThatNeedsAttentionIsClaimedRightAfterARetryAndGets100Attempts() throws Exception {
+    hold(PARTITION, SAM, 1, null);
+
+    assertEquals(Retry.DUE, operators().retry(PARTITION, SAM));
+
+    var sam = onlyKey();
+    assertEquals(State.WAITING, sam.state());
+    assertEquals(0, sam.attempts());
+    assertEquals(ERROR, sam.error());
+    var runs = new ArrayList<Long>();
+    var worker =
+        new Worker(
+            leases(),
+            "payments",
+            "transfers",
+            (partition, event) -> {
+              runs.add(event.position());
+              throw new IOException("down");
+            },
+            NEVER_WAITS,
+            new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100));
+    while (onlyKey().state() == State.WAITING) {
+      assertTrue(worker.round());
+    }
+    assertEquals(100, runs.size());
+    assertEquals(100, onlyKey().attempts());
+    assertFalse(worker.round());
+  }
+
+  @Test
+  void g1RetryMakesAWaitingKeyDueAndTouchesOnlyItsOldestEvent() {
+    long epoch = takeOver(PARTITION);
+    holds().hold(PARTITION, epoch, SAM, event(1, SAM), ERROR, LATER);
+    holds().hold(PARTITION, epoch, SAM, event(2, SAM), ERROR, LATER);
+    assertNull(leases().claim("payments", "transfers", LATER));
+
+    assertEquals(Retry.DUE, operators().retry(PARTITION, SAM));
+
+    var lease = claim(LATER);
+    assertEquals(1, lease.event().position());
+    assertEquals(0, lease.attempts());
+    var next = leases().succeeded(lease, LATER);
+    assertNotNull(next);
+    assertEquals(2, next.event().position());
+    assertEquals(1, next.attempts());
+  }
+
+  @Test
+  void g3RetryNeverMovesADueKeyBack() {
+    hold(PARTITION, SAM, 1, NOW);
+    hold(PARTITION, PRIYA, 2, NOW);
+
+    operators().retry(PARTITION, SAM);
+
+    assertEquals(1, claim(LATER).event().position());
+  }
+
+  @Test
+  void g2RetryLeavesALiveLeaseAlone() {
+    hold(PARTITION, SAM, 1, NOW);
+    var lease = claim(LATER);
+
+    assertEquals(Retry.RUNNING, operators().retry(PARTITION, SAM));
+    assertEquals(0, operators().retryAll("payments", "transfers"));
+
+    assertTrue(onlyKey().running());
+    assertEquals(1, onlyKey().attempts());
+    assertNull(leases().claim("payments", "transfers", LATER));
+    leases().failed(lease, "recorded", LATER);
+    assertEquals(2, onlyKey().attempts());
+    assertEquals("recorded", onlyKey().error());
+  }
+
+  @Test
+  void g1LateAnswerUnderAnExpiredLeaseCannotUndoARetry() {
+    for (var retry :
+        List.<Runnable>of(
+            () -> assertEquals(Retry.DUE, operators().retry(PARTITION, SAM)),
+            () -> assertEquals(1, operators().retryAll("payments", "transfers")))) {
+      hold(PARTITION, SAM, 1, NOW);
+      var expired = claim(NOW);
+
+      retry.run();
+      leases().renew(expired, LATER);
+      leases().failed(expired, "late", null);
+      assertNull(leases().succeeded(expired, LATER));
+
+      assertEquals(State.WAITING, onlyKey().state());
+      assertFalse(onlyKey().running());
+      assertEquals(ERROR, onlyKey().error());
+      var lease = claim(NOW);
+      assertEquals(1, lease.event().position());
+      assertEquals(0, lease.attempts());
+    }
+  }
+
+  @Test
+  void g4RetryOfAKeyThatIsNotOnHoldChangesNothing() {
+    hold(PARTITION, SAM, 1, NOW);
+    leases().succeeded(claim(LATER), LATER);
+
+    assertEquals(Retry.NOT_ON_HOLD, operators().retry(PARTITION, SAM));
+
+    assertEquals(0, operators().retryAll("payments", "transfers"));
+    assertEquals(List.of(), listed("payments", "transfers", false));
+    assertFalse(holds().append(PARTITION, takeOver(PARTITION), SAM, event(2, SAM)));
+  }
+
+  @Test
+  void g1RetryTouchesNoOtherKeyPartitionGroupOrTopic() {
+    var others =
+        List.of(
+            new GroupPartition("payments", "transfers", 1),
+            new GroupPartition("other", "transfers", 0),
+            new GroupPartition("payments", "other", 0));
+    hold(PARTITION, SAM, 1, null);
+    hold(PARTITION, PRIYA, 2, null);
+    others.forEach(other -> hold(other, SAM, 3, null));
+
+    operators().retry(PARTITION, SAM);
+
+    assertEquals(List.of(2L, 3L), listed("payments", "transfers", true));
+    assertEquals(List.of(3L), listed("other", "transfers", true));
+    assertEquals(List.of(3L), listed("payments", "other", true));
+  }
+
+  @Test
+  void g1RetryAllMakes1000KeysDueAndTouchesNoOtherTopic() {
+    var other = new GroupPartition("payments", "other", 0);
+    hold(other, SAM, 1, null);
+    long epoch = takeOver(PARTITION);
+    for (int i = 0; i < 1_000; i++) {
+      byte[] key = {(byte) (i >> 8), (byte) i};
+      holds().hold(PARTITION, epoch, key, event(i, key), ERROR, i % 2 == 0 ? null : LATER);
+    }
+
+    assertEquals(1_000, operators().retryAll("payments", "transfers"));
+
+    var claimed = new HashSet<Long>();
+    for (int i = 0; i < 1_000; i++) {
+      var lease = claim(LATER);
+      assertEquals(0, lease.attempts());
+      claimed.add(lease.event().position());
+    }
+    assertEquals(1_000, claimed.size());
+    assertEquals(List.of(1L), listed("payments", "other", true));
   }
 
   private List<Long> listed(String group, String topic, boolean onlyNeedsAttention) {

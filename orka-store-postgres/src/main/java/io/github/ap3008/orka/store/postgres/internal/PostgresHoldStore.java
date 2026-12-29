@@ -26,9 +26,9 @@ import org.jspecify.annotations.Nullable;
  * Keeps holds in PostgreSQL, in the tables of {@link PostgresSchema}.
  *
  * <p>Every transaction locks rows in the order {@code partition_claim}, {@code held_key}, {@code
- * held_event}, because any other order can deadlock. A worker's transactions leave out the first
- * (ADR 0008). Each transaction runs on a connection of its own from the {@link DataSource}, which
- * must never hand out one that is bound to the caller's transaction.
+ * held_event}, because any other order can deadlock. A worker's and an operator's transactions
+ * leave out the first (ADR 0008). Each transaction runs on a connection of its own from the {@link
+ * DataSource}, which must never hand out one that is bound to the caller's transaction.
  */
 public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorStore {
 
@@ -43,6 +43,9 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
 
   /** Counts from when it runs, not from the transaction's start, which may be a lock wait ago. */
   private static final String FROM_NOW = "clock_timestamp() + ? * interval '1 microsecond'";
+
+  /** Few enough that the owner of their partition hardly waits. */
+  private static final int KEYS_PER_TRANSACTION = 500;
 
   private final DataSource dataSource;
 
@@ -191,6 +194,9 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
         event.position());
   }
 
+  @SuppressWarnings("ArrayRecordComponent")
+  private record Key(GroupPartition partition, byte[] hash) {}
+
   @Override
   public @Nullable Lease claim(String group, String topic, Duration length) {
     return inTransaction(
@@ -204,8 +210,6 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
    */
   private static @Nullable Lease claim(
       Transaction transaction, String group, String topic, Duration length) throws SQLException {
-    @SuppressWarnings("ArrayRecordComponent")
-    record Key(GroupPartition partition, byte[] hash) {}
     var due =
         transaction.query(
             "select partition, key_hash from orka.held_key"
@@ -358,7 +362,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   @Override
   public List<HeldKey> list(
       String group, String topic, boolean onlyNeedsAttention, @Nullable HeldKey after, int limit) {
-    var from = after == null ? new GroupPartition(group, topic, -1) : after.partition();
+    int partition = after == null ? -1 : after.partition().partition();
     return inTransaction(transaction ->
         transaction.query(
             "select held.partition, held.key_hash, held.record_key, held.state,"
@@ -389,7 +393,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
                   row.getString(10),
                   row.getBoolean(11));
             },
-            from,
+            new GroupPartition(group, topic, partition),
             after == null ? new byte[0] : after.keyHash(),
             onlyNeedsAttention,
             limit));
@@ -397,6 +401,107 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
 
   private static Instant instant(ResultSet row, int column) throws SQLException {
     return row.getObject(column, OffsetDateTime.class).toInstant();
+  }
+
+  @Override
+  public Retry retry(GroupPartition partition, byte[] keyHash) {
+    return inTransaction(transaction -> {
+      var running =
+          transaction.query(
+              "select coalesce(lease_until > now(), false) from orka.held_key"
+                  + THIS_KEY
+                  + " for update",
+              row -> row.getBoolean(1),
+              partition,
+              keyHash);
+      if (running.isEmpty()) {
+        return Retry.NOT_ON_HOLD;
+      }
+      if (running.get(0)) {
+        return Retry.RUNNING;
+      }
+      makeDue(
+          transaction, partition.group(), partition.topic(), List.of(new Key(partition, keyHash)));
+      return Retry.DUE;
+    });
+  }
+
+  @Override
+  public int retryAll(String group, String topic) {
+    int retried = 0;
+    var last = new Key(new GroupPartition(group, topic, -1), new byte[0]);
+    while (true) {
+      var after = last;
+      var keys = inTransaction(transaction -> retryNext(transaction, after));
+      if (keys.isEmpty()) {
+        return retried;
+      }
+      retried += keys.size();
+      last = keys.get(keys.size() - 1);
+    }
+  }
+
+  /**
+   * Retries the next keys after one, and locks them in the order of the list. Without a fixed
+   * order, two of these at once can deadlock.
+   */
+  private static List<Key> retryNext(Transaction transaction, Key after) throws SQLException {
+    var group = after.partition().group();
+    var topic = after.partition().topic();
+    var keys =
+        transaction.query(
+            "select partition, key_hash from orka.held_key"
+                + " where group_id = ? and topic = ? and (partition, key_hash) > (?, ?)"
+                + " and (lease_until is null or lease_until <= now())"
+                + " order by partition, key_hash limit ? for update",
+            row -> new Key(new GroupPartition(group, topic, row.getInt(1)), row.getBytes(2)),
+            after.partition(),
+            after.hash(),
+            KEYS_PER_TRANSACTION);
+    makeDue(transaction, group, topic, keys);
+    return keys;
+  }
+
+  /**
+   * Needs the keys to be locked by an earlier statement, for the same reason as {@link
+   * #claim(Transaction, String, String, Duration)}.
+   *
+   * <p>The oldest events are found before they are joined. Without statistics, for example soon
+   * after the tables were created, PostgreSQL would otherwise compare every key with every event of
+   * its partition, and time out.
+   */
+  private static void makeDue(Transaction transaction, String group, String topic, List<Key> keys)
+      throws SQLException {
+    int[] partitions = keys.stream().mapToInt(key -> key.partition().partition()).toArray();
+    byte[][] hashes = keys.stream().map(Key::hash).toArray(byte[][]::new);
+    transaction.update(
+        "update orka.held_key held set state = 'WAITING', lease_token = null, lease_until = null,"
+            + " next_attempt_at ="
+            + " case held.state when 'WAITING' then least(held.next_attempt_at, now()) else now()"
+            + " end from unnest(?::int[], ?::bytea[]) as due (partition, key_hash)"
+            + " where held.group_id = ? and held.topic = ?"
+            + " and held.partition = due.partition and held.key_hash = due.key_hash",
+        partitions,
+        hashes,
+        group,
+        topic);
+    transaction.update(
+        "with oldest as materialized (select due.partition, first.record_offset"
+            + " from unnest(?::int[], ?::bytea[]) as due (partition, key_hash)"
+            + " cross join lateral (select record_offset from orka.held_event"
+            + " where group_id = ? and topic = ? and partition = due.partition"
+            + " and key_hash = due.key_hash and state = 'HELD'"
+            + " order by record_offset limit 1) first)"
+            + " update orka.held_event event set attempts = 0 from oldest"
+            + " where event.group_id = ? and event.topic = ?"
+            + " and event.partition = oldest.partition"
+            + " and event.record_offset = oldest.record_offset",
+        partitions,
+        hashes,
+        group,
+        topic,
+        group,
+        topic);
   }
 
   private static long micros(Duration duration) {

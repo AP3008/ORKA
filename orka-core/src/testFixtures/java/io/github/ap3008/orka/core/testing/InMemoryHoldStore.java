@@ -204,6 +204,34 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
         held.hold().leaseUntil.isAfter(now));
   }
 
+  @Override
+  public synchronized Retry retry(GroupPartition id, byte[] keyHash) {
+    var partition = partition(id);
+    var key = ByteBuffer.wrap(keyHash);
+    var hold = partition.holds.get(key);
+    if (hold == null) {
+      return Retry.NOT_ON_HOLD;
+    }
+    var now = clock.instant();
+    if (hold.leaseUntil.isAfter(now)) {
+      return Retry.RUNNING;
+    }
+    boolean alreadyDue = hold.nextAttempt != null && hold.nextAttempt.isBefore(now);
+    hold.giveUpLease(alreadyDue ? hold.nextAttempt : now);
+    var oldest = oldest(partition, key).orElseThrow();
+    partition.events.put(
+        oldest.event().position(), Optional.of(withAttempts(oldest, 0, oldest.error())));
+    return Retry.DUE;
+  }
+
+  @Override
+  public synchronized int retryAll(String group, String topic) {
+    return (int)
+        holdsOf(group, topic)
+            .filter(held -> retry(held.id(), held.key().array()) == Retry.DUE)
+            .count();
+  }
+
   /** Records a held event as handled, and lifts the hold if it was the key's last one. */
   public synchronized void finish(GroupPartition id, long position) {
     var partition = partition(id);
