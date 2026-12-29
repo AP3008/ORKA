@@ -236,6 +236,24 @@ class StoreRaceTest {
     assertEquals(2, claimed.result().event().position());
   }
 
+  @Test
+  void g3ClaimPassesOverAKeyThatTheOwnerHasLocked() throws Exception {
+    byte[] priya = {2};
+    var store = new PostgresHoldStore(database);
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    var priyasEvent = new RawEvent(3, 0, priya, priya, List.of());
+    store.hold(PARTITION, epoch, priya, priyasEvent, "", Duration.ZERO);
+
+    var claimed =
+        during(
+            owner -> owner.append(PARTITION, epoch, SAM, NEXT_EVENT),
+            REAL,
+            worker -> worker.claim("payments", "transfers", LEASE));
+
+    assertFalse(claimed.waited());
+    assertEquals(3, claimed.result().event().position());
+  }
+
   private SecondCall<Boolean> appendDuringALift(UnaryOperator<String> sql) throws Exception {
     var lease = holdAndClaim(LEASE);
     return during(

@@ -31,11 +31,12 @@ class PostgresWorkerTest {
   private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 0);
   private static final byte[] SAM = {1};
 
-  /** Never renews. No test here runs for longer than a lease, or makes the store fail. */
+  /** Renews once, at the start of a round. No test here makes the store fail. */
   private static final Timing TIMING =
       new Timing() {
         @Override
         public Runnable every(Duration interval, Runnable action) {
+          action.run();
           return () -> {};
         }
 

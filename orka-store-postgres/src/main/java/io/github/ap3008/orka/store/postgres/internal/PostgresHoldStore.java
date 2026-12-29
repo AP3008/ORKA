@@ -23,9 +23,9 @@ import org.jspecify.annotations.Nullable;
  * Keeps holds in PostgreSQL, in the tables of {@link PostgresSchema}.
  *
  * <p>Every transaction locks rows in the order {@code partition_claim}, {@code held_key}, {@code
- * held_event}, because any other order can deadlock. A worker's skip the first (ADR 0008). It runs
- * on a connection of its own from the {@link DataSource}, which must never hand out one that is
- * bound to the caller's transaction.
+ * held_event}, because any other order can deadlock. A worker's transactions leave out the first
+ * (ADR 0008). Each transaction runs on a connection of its own from the {@link DataSource}, which
+ * must never hand out one that is bound to the caller's transaction.
  */
 public final class PostgresHoldStore implements HoldStore, LeaseStore {
 
@@ -225,8 +225,11 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
   @Override
   public void renew(Lease lease, Duration length) {
     inTransaction(transaction -> {
-      extend(transaction, lease, length);
-      return true;
+      boolean current = lockLease(transaction, lease);
+      if (current) {
+        extend(transaction, lease, length);
+      }
+      return current;
     });
   }
 
@@ -294,11 +297,10 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
   private static void extend(Transaction transaction, Lease lease, Duration length)
       throws SQLException {
     transaction.update(
-        "update orka.held_key set lease_until = " + FROM_NOW + THIS_KEY + " and lease_token = ?",
+        "update orka.held_key set lease_until = " + FROM_NOW + THIS_KEY,
         micros(length),
         lease.partition(),
-        lease.keyHash(),
-        lease.token());
+        lease.keyHash());
   }
 
   private static void giveUp(Transaction transaction, Lease lease, Duration delay)
@@ -338,7 +340,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
    * Runs one transaction and hands the connection back as it was. The isolation level and the
    * timeouts are set for this transaction only, so the pool's next user never sees them. The
    * timeouts are the server's: one also ends a wait for a row lock, the other rolls back when this
-   * instance stops halfway, which would otherwise keep the partition locked.
+   * instance stops halfway, which would otherwise keep the partition or the key locked.
    */
   private <T> T inTransaction(Work<T> work) {
     Connection connection;
