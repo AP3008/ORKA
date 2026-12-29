@@ -7,9 +7,11 @@ Healthy events never touch the database: only a partition's owner can add a hold
 | Storing an event and lifting a hold both lock the key's `held_key` row | An event is stored just as the hold is lifted, and no worker ever reaches it |
 | The owner's epoch is checked, and its `partition_claim` row locked, in the same transaction that stores the event | A paused old owner stores an event after the new owner loaded the holds, and later events overtake it |
 | Progress is saved up to an event before that event is stored, every time | After a crash, an older event runs after a newer one, and a replay can't be told apart from a crash (ADR 0009) |
-| Events already stored are skipped when Kafka delivers them again | A finished event runs again and its later events do not |
+| Events already stored are skipped when Kafka delivers them again | After a crash, a handled event runs once more. After a crash or a replay, an event that an operator skipped runs after all |
 
 The owner must load a partition's holds before it processes any event from it. If PostgreSQL is down at that moment, the partition waits.
+
+Progress is saved before every stored event, so after a crash at most one stored event can be delivered again: the one at the saved progress. Not skipping it would repeat it in order, which at-least-once delivery allows. The rule stays because a skipped event must never run, and because a replay is detected from the same stored positions (ADR 0009).
 
 ## Consequences
 
