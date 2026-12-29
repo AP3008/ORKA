@@ -186,6 +186,7 @@ class HoldTest {
     createTopic(6);
     try (var app =
         start("spring.kafka.listener.concurrency=3", "spring.kafka.listener.ack-mode=" + ackMode)) {
+      awaitTwoPartitionsOnEachThread(app);
       for (int partition = 0; partition < 6; partition++) {
         send(partition, "sam", partition % 2 == 0 ? "fail deposit" : "deposit");
         send(partition, "sam", "withdrawal");
@@ -350,6 +351,20 @@ class HoldTest {
       assertThat(query("select epoch from orka.partition_claim where topic = ?"))
           .containsExactly("3");
     }
+  }
+
+  /** Otherwise the first thread to join the group could handle every event alone. */
+  private static void awaitTwoPartitionsOnEachThread(ConfigurableApplicationContext app) {
+    var container =
+        (ConcurrentMessageListenerContainer<?, ?>)
+            app.getBean(KafkaListenerEndpointRegistry.class).getListenerContainer("payments");
+    await()
+        .atMost(TIMEOUT)
+        .until(() ->
+            container.getContainers().stream()
+                    .filter(child -> child.getAssignedPartitions().size() == 2)
+                    .count()
+                == 3);
   }
 
   private Lease claim() {
