@@ -30,4 +30,9 @@ class InMemoryLeaseStoreTest extends LeaseStoreContract {
   protected boolean isWiped(GroupPartition partition, long position) {
     return store.isWiped(partition, position);
   }
+
+  @Override
+  protected boolean needsAttention(GroupPartition partition, byte[] keyHash) {
+    return store.needsAttention(partition, keyHash);
+  }
 }

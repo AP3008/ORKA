@@ -66,7 +66,8 @@ class SafeguardTest {
   @Test
   void g5HoldWhoseAnswerWasLostKeepsTheOrder() {
     var store = new InterceptedStore(memory);
-    var owner = PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress);
+    var owner =
+        PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress, RetrySettings.DEFAULTS);
     store.after = SafeguardTest::loseTheAnswer;
     assertThrows(FallbackException.class, () -> deliver(owner, 1));
 
@@ -86,14 +87,17 @@ class SafeguardTest {
    * delivers from the saved progress to a new owner.
    */
   private Report crashAfterStoring(InterceptedStore store, LongConsumer saveProgress) {
-    var owner = PartitionOwner.takeOver(store, PARTITION, 0, saveProgress);
+    var owner = PartitionOwner.takeOver(store, PARTITION, 0, saveProgress, RetrySettings.DEFAULTS);
     store.after = SafeguardTest::crash;
     assertThrows(Crash.class, () -> deliver(owner, 2));
 
     finishAsWorker(2);
 
     store.after = () -> {};
-    deliver(PartitionOwner.takeOver(store, PARTITION, progress, this::saveProgress), -1);
+    deliver(
+        PartitionOwner.takeOver(
+            store, PARTITION, progress, this::saveProgress, RetrySettings.DEFAULTS),
+        -1);
     return OrderChecker.check(ARRIVALS, history, Map.of(), Set.of());
   }
 

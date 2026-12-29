@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,7 +32,11 @@ class WorkerTest {
 
   private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 3);
   private static final Duration SECOND = Duration.ofSeconds(1);
+  private static final Duration DAY = Duration.ofHours(24);
   private static final Report CLEAN = new Report(List.of(), 0, 0);
+
+  /** The same wait after every failure, for the tests that aren't about it. */
+  private static final RetrySettings EVERY_SECOND = everySecond(100);
 
   private final FakeTiming timing = new FakeTiming();
   private final InMemoryHoldStore memory = new InMemoryHoldStore(timing);
@@ -44,6 +49,9 @@ class WorkerTest {
   /** How many more times each event fails, by position. */
   private final Map<Long, Integer> failures = new HashMap<>();
 
+  /** The positions of events that can't be read. */
+  private final Set<Long> unreadable = new HashSet<>();
+
   /** What happens while the handler runs, by position. Only the first run after it is set. */
   private final Map<Long, Runnable> during = new HashMap<>();
 
@@ -54,7 +62,7 @@ class WorkerTest {
 
   @BeforeEach
   void takeOver() {
-    owner = PartitionOwner.takeOver(memory, PARTITION, 0, saved -> {});
+    owner = PartitionOwner.takeOver(memory, PARTITION, 0, saved -> {}, EVERY_SECOND);
   }
 
   @AfterEach
@@ -254,6 +262,100 @@ class WorkerTest {
   }
 
   @Test
+  void g1HundredthFailureNeedsAttentionAndIsNeverClaimed() throws Exception {
+    var growing =
+        worker(
+            store,
+            timing,
+            this::handle,
+            new RetrySettings(SECOND, Duration.ofSeconds(60), 100, () -> 0));
+    failures.put(0L, 1_000);
+    arrive("sam", "sam");
+
+    while (history.size() < 100) {
+      assertFalse(needsAttention(0));
+      timing.advance(SECOND);
+      growing.round();
+    }
+
+    var waited = Duration.ZERO;
+    for (int i = 1; i < 100; i++) {
+      waited = waited.plus(Duration.between(history.get(i - 1).finish(), history.get(i).start()));
+    }
+    assertEquals(Duration.ofSeconds(5_643), waited);
+    assertEquals(100, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+    assertNeedsAttentionForGood(0);
+    arrive("sam");
+    assertTrue(memory.heldEvent(PARTITION, 2).isPresent());
+    assertEquals(100, history.size());
+  }
+
+  @Test
+  void g1EachEventHasItsOwnAttempts() throws Exception {
+    var limited = worker(store, timing, this::handle, everySecond(3));
+    failures.putAll(Map.of(0L, 2, 1L, 2, 2L, 3));
+    arrive("sam", "sam", "sam");
+
+    for (int i = 0; i < 10; i++) {
+      timing.advance(SECOND);
+      limited.round();
+    }
+
+    assertEquals(List.of(0L, 0L, 0L, 1L, 1L, 1L, 2L, 2L, 2L), runs());
+    assertNeedsAttentionForGood(2);
+  }
+
+  @Test
+  void g1UnreadableEventBehindAnotherNeedsAttentionOnceAWorkerReachesIt() throws Exception {
+    failures.put(0L, 1);
+    unreadable.add(1L);
+    arrive("sam", "sam", "sam");
+    assertFalse(needsAttention(0));
+    timing.advance(SECOND);
+
+    assertTrue(worker.round());
+
+    assertEquals(List.of(0L, 0L, 1L), runs());
+    var held = memory.heldEvent(PARTITION, 1).orElseThrow();
+    assertEquals(1, held.attempts());
+    assertEquals("java.lang.IllegalArgumentException: not JSON", held.error());
+    assertNeedsAttentionForGood(1);
+  }
+
+  @Test
+  void g1LastFailureWhoseAnswerWasLostStillNeedsAttention() throws Exception {
+    var limited = worker(store, timing, this::handle, everySecond(2));
+    failures.put(0L, 10);
+    arrive("sam");
+    timing.advance(SECOND);
+    during.put(0L, () -> store.after = this::loseOneAnswer);
+
+    assertThrows(IllegalStateException.class, limited::round);
+
+    assertEquals(2, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+    assertNeedsAttentionForGood(0);
+  }
+
+  @Test
+  void g1LastFailureThatCannotBeRecordedRunsAgainAndThenNeedsAttention() throws Exception {
+    var limited = worker(store, timing, this::handle, everySecond(2));
+    failures.put(0L, 10);
+    arrive("sam");
+    timing.advance(SECOND);
+    during.put(0L, () -> store.before = WorkerTest::breakDown);
+    assertThrows(IllegalStateException.class, limited::round);
+    store.before = () -> {};
+    assertFalse(needsAttention(0));
+
+    timing.advance(Duration.ofSeconds(30));
+    assertTrue(limited.round());
+
+    assertEquals(List.of(0L, 0L, 0L), runs());
+    assertEquals(2, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+    assertNeedsAttentionForGood(0);
+  }
+
+  @Test
   void g4ClaimWhoseAnswerWasLostOnlyDelaysTheKey() throws Exception {
     holdSam(1);
     store.after = this::loseOneAnswer;
@@ -355,7 +457,16 @@ class WorkerTest {
     return check();
   }
 
+  private static RetrySettings everySecond(int maxAttempts) {
+    return new RetrySettings(SECOND, SECOND, maxAttempts, () -> 0);
+  }
+
   private Worker worker(LeaseStore store, Timing timing, Worker.Handler handler) {
+    return worker(store, timing, handler, EVERY_SECOND);
+  }
+
+  private Worker worker(
+      LeaseStore store, Timing timing, Worker.Handler handler, RetrySettings settings) {
     Worker.Handler watched =
         (partition, event) -> {
           try {
@@ -365,7 +476,7 @@ class WorkerTest {
             throw e;
           }
         };
-    return new Worker(store, "payments", "transfers", watched, timing);
+    return new Worker(store, "payments", "transfers", watched, timing, settings);
   }
 
   /** Holds Sam's first events, and makes them due. */
@@ -385,7 +496,7 @@ class WorkerTest {
     }
   }
 
-  private void handle(GroupPartition partition, RawEvent event) {
+  private void handle(GroupPartition partition, RawEvent event) throws UnreadableEventException {
     assertEquals(PARTITION, partition);
     var start = timing.instant();
     var happening = during.remove(event.position());
@@ -393,6 +504,10 @@ class WorkerTest {
       happening.run();
     }
     timing.advance(Duration.ofMillis(1));
+    if (unreadable.contains(event.position())) {
+      record(event.position(), start, false, false);
+      throw new UnreadableEventException(new IllegalArgumentException("not JSON"));
+    }
     boolean fails = failures.merge(event.position(), -1, Integer::sum) >= 0;
     record(event.position(), start, !fails, false);
     if (fails) {
@@ -410,6 +525,18 @@ class WorkerTest {
       timing.advance(SECOND);
       assertFalse(round(other));
     }
+  }
+
+  private boolean needsAttention(long position) {
+    return memory.needsAttention(
+        PARTITION, memory.heldEvent(PARTITION, position).orElseThrow().keyHash());
+  }
+
+  private void assertNeedsAttentionForGood(long position) {
+    assertTrue(needsAttention(position));
+    timing.advance(DAY);
+    assertFalse(round(worker));
+    assertFalse(round(other));
   }
 
   private void failUntil(Instant back) {

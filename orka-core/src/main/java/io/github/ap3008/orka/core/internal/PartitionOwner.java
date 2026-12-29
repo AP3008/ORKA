@@ -1,5 +1,7 @@
 package io.github.ap3008.orka.core.internal;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,17 +22,39 @@ import org.jspecify.annotations.Nullable;
  */
 public final class PartitionOwner {
 
-  /** Runs the application's handler for one event. */
+  /**
+   * Runs the application's handler for one event. Throws {@link UnreadableEventException} if the
+   * event can't even be given to it.
+   */
   @FunctionalInterface
   public interface Handler {
     void handle() throws Exception;
   }
 
-  private static final Duration FIRST_RETRY = Duration.ofSeconds(1);
+  /**
+   * What a handler threw.
+   *
+   * @param error its class and message, in a form that every store can keep; may contain customer
+   *     data, so never log it
+   */
+  record Failure(String error, boolean unreadable) {
+
+    /**
+     * How long to wait before the event runs again, or null if its key needs attention.
+     *
+     * @param attempts how many times the event has failed, this time included
+     */
+    @Nullable Duration delay(RetrySettings settings, int attempts) {
+      return unreadable ? null : settings.delayAfter(attempts);
+    }
+  }
+
+  private static final int ERROR_LENGTH = 1_000;
 
   private final HoldStore store;
   private final GroupPartition partition;
   private final LongConsumer saveProgress;
+  private final RetrySettings settings;
   private final long epoch;
   private final Set<Long> storedPositions;
 
@@ -44,10 +68,12 @@ public final class PartitionOwner {
       HoldStore store,
       GroupPartition partition,
       LongConsumer saveProgress,
+      RetrySettings settings,
       HoldStore.Takeover takeover) {
     this.store = store;
     this.partition = partition;
     this.saveProgress = saveProgress;
+    this.settings = settings;
     this.epoch = takeover.epoch();
     this.storedPositions = Set.copyOf(takeover.storedPositions());
     takeover.heldKeys().forEach(key -> heldKeys.add(ByteBuffer.wrap(key)));
@@ -63,11 +89,15 @@ public final class PartitionOwner {
    * @throws FallbackException if the store fails; the partition is not ready, so try again
    */
   public static PartitionOwner takeOver(
-      HoldStore store, GroupPartition partition, long savedProgress, LongConsumer saveProgress) {
+      HoldStore store,
+      GroupPartition partition,
+      long savedProgress,
+      LongConsumer saveProgress,
+      RetrySettings settings) {
     var takeover =
         orFallback(
             () -> store.takeOver(partition, savedProgress), "Could not take over " + partition);
-    return new PartitionOwner(store, partition, saveProgress, takeover);
+    return new PartitionOwner(store, partition, saveProgress, settings, takeover);
   }
 
   /**
@@ -90,28 +120,42 @@ public final class PartitionOwner {
       }
       heldKeys.remove(heldKey);
     }
-    var error = errorOf(handler);
-    if (error != null) {
+    var failure = failureOf(handler);
+    if (failure != null) {
+      var firstRetry = failure.delay(settings, 1);
       afterSavingProgress(
           event,
           () -> {
             heldKeys.add(heldKey);
-            store.hold(partition, epoch, keyHash, event, error, FIRST_RETRY);
+            store.hold(partition, epoch, keyHash, event, failure.error(), firstRetry);
             return true;
           });
     }
   }
 
-  /** Runs the handler. Returns the class and message of what it threw, or null if it succeeded. */
-  static @Nullable String errorOf(Handler handler) {
+  /** Runs the handler. Returns null if it succeeded. */
+  static @Nullable Failure failureOf(Handler handler) {
     try {
       handler.handle();
       return null;
     } catch (OutOfMemoryError e) {
       throw e;
+    } catch (UnreadableEventException e) {
+      var cause = e.getCause();
+      return new Failure(storable(describe(cause == null ? e : cause)), true);
     } catch (Throwable failure) {
-      return describe(failure);
+      return new Failure(storable(describe(failure)), false);
     }
+  }
+
+  /**
+   * PostgreSQL can't store NUL characters. Encoding turns each half of a broken surrogate pair into
+   * a question mark, which includes a pair that was cut in two.
+   */
+  private static String storable(String error) {
+    String text = error.replace("\0", "");
+    String cut = text.substring(0, Math.min(text.length(), ERROR_LENGTH));
+    return new String(cut.getBytes(UTF_8), UTF_8);
   }
 
   /** The message is the application's own code, and may throw too. The event must still be held. */
