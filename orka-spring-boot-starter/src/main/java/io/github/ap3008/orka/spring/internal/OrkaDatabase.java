@@ -23,7 +23,9 @@ import org.springframework.util.function.SingletonSupplier;
 final class OrkaDatabase {
 
   private static final int OLDEST_VERSION = 15;
+  private static final int TIMEOUT_SECONDS = 5;
   private static final String INSUFFICIENT_PRIVILEGE = "42501";
+  private static final String UNDEFINED_TABLE = "42P01";
   private static final String RUN_THE_SQL =
       "create the schema 'orka', run the SQL files in io/github/ap3008/orka/store/postgres/migration"
           + " of the orka-store-postgres jar in the order of their versions";
@@ -143,15 +145,25 @@ final class OrkaDatabase {
     }
   }
 
+  /** The timeout belongs to this statement, so the pooled connection keeps its own settings. */
   private static void checkTables(Connection connection) {
     try (var statement = connection.createStatement()) {
+      statement.setQueryTimeout(TIMEOUT_SECONDS);
       statement.execute("select from orka.partition_claim, orka.held_key, orka.held_event limit 0");
     } catch (SQLException e) {
+      if (UNDEFINED_TABLE.equals(e.getSQLState())
+          || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+        throw new IllegalStateException(
+            "ORKA can't read its tables, and orka.migrate=false keeps it from creating them. Either "
+                + RUN_THE_SQL
+                + " and let the application's database user use the tables, or remove"
+                + " orka.migrate=false.",
+            e);
+      }
       throw new IllegalStateException(
-          "ORKA can't read its tables, and orka.migrate=false keeps it from creating them. Either "
-              + RUN_THE_SQL
-              + " and let the application's database user use the tables, or remove"
-              + " orka.migrate=false.",
+          "ORKA could not check its tables in the schema 'orka'. Either the connection failed, or"
+              + " PostgreSQL didn't answer within %d seconds, for example because another session has locked a table."
+                  .formatted(TIMEOUT_SECONDS),
           e);
     }
   }
