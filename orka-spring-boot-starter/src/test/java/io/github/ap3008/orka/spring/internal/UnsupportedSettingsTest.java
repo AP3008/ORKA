@@ -20,6 +20,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -55,10 +56,16 @@ import reactor.core.publisher.Mono;
 /** No listener starts by itself here, so every refusal comes before one could read an event. */
 class UnsupportedSettingsTest {
 
+  private static final TestDatabase DATABASE = TestDatabase.create();
+
   private final ApplicationContextRunner app =
       new ApplicationContextRunner()
           .withConfiguration(
-              AutoConfigurations.of(KafkaAutoConfiguration.class, OrkaAutoConfiguration.class))
+              AutoConfigurations.of(
+                  DataSourceAutoConfiguration.class,
+                  KafkaAutoConfiguration.class,
+                  OrkaAutoConfiguration.class))
+          .withPropertyValues(DATABASE.settings())
           .withPropertyValues("spring.kafka.listener.auto-startup=false");
 
   /** G2. */

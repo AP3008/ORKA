@@ -1,9 +1,8 @@
 package io.github.ap3008.orka.spring.internal;
 
-import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -20,7 +19,7 @@ record TestDatabase(String url) {
     POSTGRES.start();
   }
 
-  static TestDatabase create() throws SQLException {
+  static TestDatabase create() {
     var name = "test" + CREATED.incrementAndGet();
     named(POSTGRES.getDatabaseName()).execute("create database " + name);
     return named(name);
@@ -46,27 +45,15 @@ record TestDatabase(String url) {
     return new DriverManagerDataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword());
   }
 
-  void execute(String sql) throws SQLException {
-    try (var connection = connect().getConnection();
-        var statement = connection.createStatement()) {
-      statement.execute(sql);
-    }
+  void execute(String sql) {
+    new JdbcTemplate(connect()).execute(sql);
   }
 
-  /** The first column of every row. */
-  List<String> query(String sql) throws SQLException {
-    var result = new ArrayList<String>();
-    try (var connection = connect().getConnection();
-        var statement = connection.createStatement();
-        var rows = statement.executeQuery(sql)) {
-      while (rows.next()) {
-        result.add(rows.getString(1));
-      }
-    }
-    return result;
+  List<String> query(String sql) {
+    return new JdbcTemplate(connect()).queryForList(sql, String.class);
   }
 
-  List<String> tables() throws SQLException {
+  List<String> tables() {
     return query(
         "select schemaname || '.' || tablename from pg_tables"
             + " where schemaname not in ('pg_catalog', 'information_schema') order by 1");

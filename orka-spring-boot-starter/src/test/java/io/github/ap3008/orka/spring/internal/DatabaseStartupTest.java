@@ -74,7 +74,7 @@ class DatabaseStartupTest {
   private TestDatabase database;
 
   @BeforeEach
-  void createDatabase() throws SQLException {
+  void createDatabase() {
     database = TestDatabase.create();
   }
 
@@ -90,11 +90,7 @@ class DatabaseStartupTest {
             () ->
                 factory ->
                     factory.addPostProcessor(consumer -> {
-                      try {
-                        tablesAtStart.add(database.tables());
-                      } catch (SQLException e) {
-                        throw new AssertionError(e);
-                      }
+                      tablesAtStart.add(database.tables());
                       return consumer;
                     }))
         .withBean(
@@ -109,7 +105,7 @@ class DatabaseStartupTest {
    * Both histories contain a version 1, so sharing one would make the second fail or be skipped.
    */
   @Test
-  void runsBesideTheAppsOwnFlywayAndChangesNothingTheSecondTime() throws SQLException {
+  void runsBesideTheAppsOwnFlywayAndChangesNothingTheSecondTime() {
     var withFlyway =
         app.withConfiguration(AutoConfigurations.of(FlywayAutoConfiguration.class))
             .withPropertyValues(database.settings())
@@ -135,7 +131,7 @@ class DatabaseStartupTest {
 
   @ParameterizedTest
   @ValueSource(classes = {MarkedAndPrimary.class, MarkedNoCandidate.class, PrimaryOnly.class})
-  void usesTheMarkedDataSourceThenThePrimaryOne(Class<?> dataSources) throws SQLException {
+  void usesTheMarkedDataSourceThenThePrimaryOne(Class<?> dataSources) {
     var other = TestDatabase.create();
     twoDataSources(dataSources, other).run(context -> assertThat(context).hasNotFailed());
 
@@ -144,7 +140,7 @@ class DatabaseStartupTest {
   }
 
   @Test
-  void refusesToChooseBetweenEqualDataSources() throws SQLException {
+  void refusesToChooseBetweenEqualDataSources() {
     var other = TestDatabase.create();
     twoDataSources(Equal.class, other)
         .run(context -> assertRefused(context, "none of these is primary: first, dataSource."));
@@ -196,7 +192,7 @@ class DatabaseStartupTest {
   }
 
   @Test
-  void saysWhatToDoIfTheUserMayNotCreateTheSchema() throws SQLException {
+  void saysWhatToDoIfTheUserMayNotCreateTheSchema() {
     database.execute("create role guest login password 'guest'");
     var asGuest =
         app.withPropertyValues(database.settings())
@@ -215,8 +211,7 @@ class DatabaseStartupTest {
   /** G4. A hold that disappears with the handler's transaction would lose its event. */
   @ParameterizedTest
   @FieldSource("PROXIES")
-  void keepsItsWritesWhenTheSurroundingTransactionRollsBack(UnaryOperator<DataSource> proxy)
-      throws SQLException {
+  void keepsItsWritesWhenTheSurroundingTransactionRollsBack(UnaryOperator<DataSource> proxy) {
     database.execute("create table transfer (id bigint)");
     var pool = database.connect();
     app.withBean(DataSource.class, () -> proxy.apply(pool))
@@ -289,7 +284,7 @@ class DatabaseStartupTest {
   }
 
   @Test
-  void refusesAPoolWithOneConnection() throws SQLException {
+  void refusesAPoolWithOneConnection() {
     app.withPropertyValues(database.settings())
         .withPropertyValues(
             "spring.datasource.hikari.maximum-pool-size=1",
