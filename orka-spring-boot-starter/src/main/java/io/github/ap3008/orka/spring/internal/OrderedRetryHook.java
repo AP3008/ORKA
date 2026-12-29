@@ -34,6 +34,7 @@ final class OrderedRetryHook
   private final ObjectProvider<RetryTopicConfiguration> retryTopics;
   private final Set<Class<?>> checkedClasses = ConcurrentHashMap.newKeySet();
   private final CopyOnWriteArrayList<Method> methods = new CopyOnWriteArrayList<>();
+  private final Set<Method> unhooked = ConcurrentHashMap.newKeySet();
   private final Map<Object, Method> unconnected = new ConcurrentHashMap<>();
 
   OrderedRetryHook(
@@ -56,7 +57,10 @@ final class OrderedRetryHook
     if (!checkedClasses.contains(beanClass)) {
       MethodIntrospector.selectMethods(
               beanClass, (ReflectionUtils.MethodFilter) OrderedRetryHook::hasOrderedRetry)
-          .forEach(method -> UnsupportedSettings.checkMethod(method, beanClass));
+          .forEach(method -> {
+            UnsupportedSettings.checkMethod(method, beanClass);
+            unhooked.add(method);
+          });
       checkedClasses.add(beanClass);
     }
     return bean;
@@ -79,13 +83,17 @@ final class OrderedRetryHook
               "containerPostProcessor",
               "#{@%s.connect(%d)}".formatted(BEAN_NAME, methods.indexOf(method)));
       if (!"".equals(existing)) {
-        throw UnsupportedSettings.unsupported(
-            method,
-            "a containerPostProcessor of its own",
-            "Remove it from @KafkaListener, because ORKA needs that hook.");
+        throw otherPostProcessor(method);
       }
     }
     return attributes;
+  }
+
+  private static IllegalStateException otherPostProcessor(Method method) {
+    return UnsupportedSettings.unsupported(
+        method,
+        "another containerPostProcessor",
+        "Remove it from @KafkaListener or from your AnnotationEnhancer, because ORKA needs that hook.");
   }
 
   /** Called by Spring once per listener, before its container exists. */
@@ -93,6 +101,7 @@ final class OrderedRetryHook
       connect(int index) {
     var method = methods.get(index);
     var listener = new Object();
+    unhooked.remove(method);
     unconnected.put(listener, method);
     return container -> {
       unconnected.remove(listener);
@@ -102,15 +111,19 @@ final class OrderedRetryHook
   }
 
   /**
-   * Spring has created every container by now, but started none. The containers of a share group
-   * have no hook, so those listeners are still unconnected.
+   * Spring has created every container by now, but started none. A method is still unhooked if
+   * another enhancer replaced ORKA's hook. A listener is still unconnected if its container factory
+   * never called the hook, like the one for share groups.
    */
   @Override
   public void afterSingletonsInstantiated() {
+    if (!unhooked.isEmpty()) {
+      throw otherPostProcessor(unhooked.iterator().next());
+    }
     if (!unconnected.isEmpty()) {
       throw UnsupportedSettings.unsupported(
           unconnected.values().iterator().next(),
-          "a share group",
+          "a share group, or another container factory that ignores containerPostProcessor",
           "Use a ConcurrentKafkaListenerContainerFactory as its containerFactory.");
     }
   }

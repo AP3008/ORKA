@@ -21,6 +21,7 @@ import org.springframework.util.ReflectionUtils;
  */
 final class ConsumerFactoryDecorator implements BeanPostProcessor {
 
+  /** Marks the consumer properties of an ORKA listener. Its value is the name of the method. */
   static final String MARKER = "orka.ordered-retry";
 
   @Override

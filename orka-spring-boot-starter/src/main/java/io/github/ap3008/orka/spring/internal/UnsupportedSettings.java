@@ -31,7 +31,10 @@ import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.messaging.handler.annotation.SendTo;
 import org.springframework.util.ClassUtils;
 
-/** Every setup that ORKA refuses, because it could break a guarantee without anyone noticing. */
+/**
+ * The setups that ORKA refuses, because they could break a guarantee without anyone noticing. Two
+ * more show only while connecting a listener, so {@link OrderedRetryHook} refuses them.
+ */
 final class UnsupportedSettings {
 
   private UnsupportedSettings() {}
@@ -146,12 +149,12 @@ final class UnsupportedSettings {
   private static void checkConsumer(
       Method method, Properties overrides, AbstractMessageListenerContainer<?, ?> container) {
     var proxy = new DirectFieldAccessor(container).getPropertyValue("consumerFactory");
-    if (!(AopProxyUtils.getSingletonTarget(Objects.requireNonNull(proxy))
-            instanceof DefaultKafkaConsumerFactory<?, ?> factory)
+    var original = AopProxyUtils.getSingletonTarget(Objects.requireNonNull(proxy));
+    if (!(original instanceof DefaultKafkaConsumerFactory<?, ?> factory)
         || factory.getClass() != DefaultKafkaConsumerFactory.class) {
       throw unsupported(
           method,
-          "this consumer factory",
+          "consumer factory " + (original == null ? proxy : original).getClass().getName(),
           "Use a DefaultKafkaConsumerFactory, not a subclass, in a container factory that is a Spring bean.");
     }
     var name = ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG;

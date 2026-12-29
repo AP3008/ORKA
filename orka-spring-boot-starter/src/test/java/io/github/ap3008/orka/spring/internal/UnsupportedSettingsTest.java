@@ -27,6 +27,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.kafka.annotation.KafkaHandler;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.annotation.KafkaListenerAnnotationBeanPostProcessor.AnnotationEnhancer;
 import org.springframework.kafka.annotation.PartitionOffset;
 import org.springframework.kafka.annotation.RetryableTopic;
 import org.springframework.kafka.annotation.TopicPartition;
@@ -113,6 +114,12 @@ class UnsupportedSettingsTest {
         "enable.auto.commit");
   }
 
+  /** G1. Kafka trims the value, so this turns auto-commit on although Spring reads it as false. */
+  @Test
+  void refusesAutoCommitWithASpaceAfterIt() {
+    assertRefused(app, ListenerWithASpaceAfterAutoCommit.class, "enable.auto.commit");
+  }
+
   @Test
   void acceptsAListenerThatTurnsAutoCommitOff() {
     assertStarts(
@@ -120,6 +127,7 @@ class UnsupportedSettingsTest {
         ListenerWithItsOwnAutoCommit.class);
   }
 
+  /** G1. With a transaction manager, Spring skips a failed event after some attempts. */
   @Test
   void refusesTransactions() {
     assertRefused(
@@ -128,11 +136,13 @@ class UnsupportedSettingsTest {
         "transactions");
   }
 
+  /** G2. ORKA could not tell when it takes over a partition. */
   @Test
   void refusesATopicPattern() {
     assertRefused(app, PatternListener.class, "topicPattern");
   }
 
+  /** G2. ORKA could not tell when it takes over a partition. */
   @Test
   void refusesPartitionsAssignedByHand() {
     assertRefused(app, PartitionListener.class, "topicPartitions");
@@ -186,13 +196,22 @@ class UnsupportedSettingsTest {
     assertRefused(
         app.withUserConfiguration(OwnConsumerFactory.class),
         ValidListener.class,
-        "consumer factory",
+        "consumer factory " + OwnConsumerFactory.class.getName(),
         "DefaultKafkaConsumerFactory");
   }
 
   @Test
   void refusesAListenerWithItsOwnContainerPostProcessor() {
     assertRefused(app, ListenerWithItsOwnPostProcessor.class, "containerPostProcessor");
+  }
+
+  /** G1. Spring applies this enhancer after ORKA's, so it replaces ORKA's hook. */
+  @Test
+  void refusesAnEnhancerThatSetsAnotherContainerPostProcessor() {
+    assertRefused(
+        app.withUserConfiguration(OwnContainerFactory.class, OwnEnhancer.class),
+        ValidListener.class,
+        "containerPostProcessor");
   }
 
   /** G2. The event would count as handled before its result is known. */
@@ -227,6 +246,7 @@ class UnsupportedSettingsTest {
     assertRefused(app, SeekingListener.class, "ConsumerSeekAware");
   }
 
+  /** G2. Retry topics let later events of a key overtake a failed one. */
   @Test
   void refusesRetryTopics() {
     assertRefused(app, RetryableTopicListener.class, "@RetryableTopic");
@@ -385,6 +405,13 @@ class UnsupportedSettingsTest {
         topics = "payments",
         groupId = "orders",
         properties = "enable.auto.commit=${commit}")
+    void handle(String event) {}
+  }
+
+  static class ListenerWithASpaceAfterAutoCommit {
+
+    @OrderedRetry
+    @KafkaListener(topics = "payments", groupId = "orders", properties = "enable.auto.commit=true ")
     void handle(String event) {}
   }
 
@@ -637,6 +664,17 @@ class UnsupportedSettingsTest {
               new DefaultShareConsumerFactory<>(Map.of()));
       factory.setAutoStartup(false);
       return factory;
+    }
+  }
+
+  static class OwnEnhancer {
+
+    @Bean
+    static AnnotationEnhancer enhancer() {
+      return (attributes, element) -> {
+        attributes.put("containerPostProcessor", "doNothing");
+        return attributes;
+      };
     }
   }
 
