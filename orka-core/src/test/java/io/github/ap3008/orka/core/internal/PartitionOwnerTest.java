@@ -259,11 +259,11 @@ class PartitionOwnerTest {
     String type = "java.lang.IllegalStateException: ";
 
     arriveThrowing(0, new IllegalStateException("\0a\0b".repeat(2_500)));
-    arriveThrowing(1, new IllegalStateException("x" + "\ud83d\ude00".repeat(2_500)));
+    arriveThrowing(1, new IllegalStateException("\ud83d\ude00".repeat(2_500)));
     arriveThrowing(2, new IllegalStateException("\ude00 broken \ud83d"));
 
     assertEquals(type + "ab".repeat(483) + "a", errorAt(0));
-    assertEquals(type + "x" + "\ud83d\ude00".repeat(483), errorAt(1));
+    assertEquals(type + "\ud83d\ude00".repeat(483) + "?", errorAt(1));
     assertEquals(type + "? broken ?", errorAt(2));
   }
 

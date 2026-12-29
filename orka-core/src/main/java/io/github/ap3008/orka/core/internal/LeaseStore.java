@@ -62,8 +62,8 @@ public interface LeaseStore {
    * Records that the lease's event failed: adds one to its attempts, keeps the error, and gives up
    * the lease. If the lease is lost, nothing changes.
    *
-   * @param error the class and message of what the handler threw; may contain customer data, so
-   *     never log it
+   * @param error the class and message of the failure, at most 1,000 characters and without NUL
+   *     characters; may contain customer data, so never log it
    * @param delay how long from now the key is due again; or null if it needs attention, so that no
    *     worker claims it
    */

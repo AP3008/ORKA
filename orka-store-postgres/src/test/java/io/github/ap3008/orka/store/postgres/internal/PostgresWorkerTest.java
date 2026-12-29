@@ -128,7 +128,7 @@ class PostgresWorkerTest {
   }
 
   static List<String> messages() {
-    return List.of("\0a".repeat(2_500), "x" + "\ud83d\ude00".repeat(2_500), "\ude00 broken \ud83d");
+    return List.of("\0a".repeat(2_500), "\ud83d\ude00".repeat(2_500), "\ude00 broken \ud83d");
   }
 
   @ParameterizedTest(name = "{index}")

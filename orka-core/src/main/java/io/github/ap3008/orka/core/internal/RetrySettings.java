@@ -25,7 +25,8 @@ public final class RetrySettings {
   /**
    * @param initialDelay the wait after an event's first failure, above 0
    * @param maxDelay the longest wait before the random part is added, at least {@code initialDelay}
-   * @param maxAttempts how often each event may run, counting its first run; 1 or more
+   * @param maxAttempts how many failures of one event are recorded before its key needs attention,
+   *     counting its first run; 1 or more
    * @throws IllegalArgumentException if a value is not allowed
    */
   public RetrySettings(Duration initialDelay, Duration maxDelay, int maxAttempts) {

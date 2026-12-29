@@ -45,7 +45,8 @@ class RetrySettingsTest {
       waits.add(wait);
     }
 
-    assertTrue(waits.size() > 1);
+    assertTrue(waits.stream().anyMatch(wait -> wait.compareTo(MINUTE) < 0));
+    assertTrue(waits.stream().anyMatch(wait -> wait.compareTo(MINUTE) > 0));
     assertEquals(
         Duration.ofSeconds(72), new RetrySettings(SECOND, MINUTE, 100, () -> 1).delayAfter(7));
     assertEquals(

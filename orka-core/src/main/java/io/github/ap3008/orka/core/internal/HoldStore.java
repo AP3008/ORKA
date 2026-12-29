@@ -55,8 +55,8 @@ public interface HoldStore {
    * <p>The caller has saved progress up to this event, so storing it also deletes the partition's
    * handled events before it.
    *
-   * @param error the class and message of what the handler threw; may contain customer data, so
-   *     never log it
+   * @param error the class and message of the failure, at most 1,000 characters and without NUL
+   *     characters; may contain customer data, so never log it
    * @param firstRetry how long from now a new hold is due; or null if its key needs attention, so
    *     that no worker claims it
    */

@@ -55,8 +55,8 @@ public final class Worker {
    * passed on. If the store fails while a success is recorded, this tries again every second.
    *
    * @return false if no key was due
-   * @throws RuntimeException if the store fails while a key is claimed or a failure is recorded; a
-   *     key that was claimed is due again when its lease expires
+   * @throws RuntimeException if the store fails while a key is claimed or a failure is recorded; if
+   *     that took no effect, a key that was claimed is due again when its lease expires
    * @throws InterruptedException if interrupted while waiting to record a success; the event may
    *     run again
    */
