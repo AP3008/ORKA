@@ -38,8 +38,8 @@ import org.springframework.kafka.support.serializer.SerializationUtils;
  * thread that was slow to notice that it lost a partition may still use it while another thread of
  * the same listener already has it.
  *
- * <p>The container also tells this class when partitions come and go, after and apart from the
- * application's own rebalance listener.
+ * <p>The container also tells this class when partitions come and go, apart from the application's
+ * own rebalance listener.
  */
 final class OrderedRetryListener<K, V>
     extends AbstractDelegatingMessageListenerAdapter<
@@ -193,7 +193,7 @@ final class OrderedRetryListener<K, V>
     super.onPartitionsAssigned(assignments, callback);
   }
 
-  /** Restores Spring's own error header, from which a dead letter recoverer takes the bytes. */
+  /** Restores Spring's own error header, for a {@code RecordInterceptor} that looks at failures. */
   private static void putErrorBack(RawPartsHeader.@Nullable Part part, Headers headers) {
     if (part != null && part.error() != null) {
       var error = part.error();

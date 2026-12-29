@@ -8,8 +8,9 @@ import org.springframework.util.backoff.FixedBackOff;
 
 /**
  * The fallback: offers the same event again every second until it is handled or held, whatever the
- * exception. Spring's own handler skips an event after 10 failures, and drops six exception types
- * without a retry.
+ * exception. Later events of its partition wait, and those of other partitions on the same consumer
+ * thread may have to wait too. Spring's own handler skips an event after 10 failures, and drops six
+ * exception types without a retry.
  *
  * <p>It seeks, so that Kafka delivers the event as a new record object, because {@link
  * OrderedRetryListener} takes the raw parts off the old one. It waits on the consumer thread, in
@@ -27,7 +28,7 @@ final class FallbackErrorHandler extends DefaultErrorHandler {
       var failure = Objects.requireNonNull(thrown);
       if (attempt == 1) {
         logger.warn(() ->
-            "ORKA could not finish the event at position %d of %s-%d, because of a %s. It offers the event again every second, and no other event runs on this consumer thread until then. The whole exception is logged at DEBUG, because it may contain customer data."
+            "ORKA could not finish the event at position %d of %s-%d, because of a %s. It offers the event again every second. Until then, later events of its partition wait, and those of other partitions on this consumer thread may have to wait too. The whole exception is logged at DEBUG, because it may contain customer data."
                 .formatted(record.offset(), record.topic(), record.partition(), rootOf(failure)));
       }
       logger.debug(failure, "Attempt " + attempt + " failed");

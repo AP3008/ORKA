@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -25,6 +26,8 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.serialization.LongDeserializer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,9 +60,9 @@ class OrderedRetryListenerTest {
         .thenReturn(new HoldStore.Takeover(1, List.of(), Set.of()));
   }
 
-  /** Without both, a dead letter would lose the key or the value (ADR 0006). */
+  /** A {@code RecordInterceptor} that looks at failures can still read both. */
   @Test
-  void leavesTheBytesOfAnUnreadableKeyAndValueForTheErrorHandler() {
+  void leavesTheBytesOfAnUnreadableKeyAndValueInTheHeaders() {
     var record = new ConsumerRecord<Long, Long>("payments", 0, 0, null, null);
     var key = new RawBytesDeserializer<>(new LongDeserializer(), true);
     var value = new RawBytesDeserializer<>(new LongDeserializer(), false);
@@ -127,16 +130,29 @@ class OrderedRetryListenerTest {
   }
 
   /** G1: held without its raw parts, the event would lose its key and value. */
-  @Test
-  void refusesARecordThatAnInterceptorReplaced() {
-    var replaced = new ConsumerRecord<>("payments", 0, 0, 1L, 2L);
+  @ParameterizedTest
+  @CsvSource({"1, 2", "1,", ", 2", ","})
+  void refusesARecordThatAnInterceptorReplaced(@Nullable Long key, @Nullable Long value) {
+    var replaced = new ConsumerRecord<>("payments", 0, 0, key, value);
 
     assertThrows(IllegalStateException.class, () -> listener.onMessage(replaced, null, consumer));
     assertEquals(0, handled.get());
   }
 
   private void deliver(long position) {
-    var record = new ConsumerRecord<Long, Long>("payments", 0, position, null, null);
+    var record =
+        new ConsumerRecord<Long, Long>(
+            "payments",
+            0,
+            position,
+            0,
+            TimestampType.CREATE_TIME,
+            ConsumerRecord.NULL_SIZE,
+            ConsumerRecord.NULL_SIZE,
+            null,
+            null,
+            new RecordHeaders(),
+            Optional.empty());
     listener.onMessage(record, null, consumer);
   }
 

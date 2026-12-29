@@ -8,6 +8,7 @@ import java.util.stream.Stream;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.record.TimestampType;
 import org.jspecify.annotations.Nullable;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.kafka.support.serializer.DeserializationException;
@@ -46,7 +47,8 @@ final class RawPartsHeader implements Header {
 
   /**
    * Removes the raw parts from a record. Kafka calls no deserializer if key and value are both
-   * null, so nothing is attached then and the raw parts are made here.
+   * null, so nothing is attached then and the raw parts are made here. Kafka's own records always
+   * have a timestamp type, but one made with the short constructor doesn't.
    *
    * @return null if the raw parts are missing, which happens when a {@code RecordInterceptor}
    *     returns another record without the headers
@@ -56,6 +58,7 @@ final class RawPartsHeader implements Header {
     if (attached != null
         || record.key() != null
         || record.value() != null
+        || record.timestampType() == TimestampType.NO_TIMESTAMP_TYPE
         || record.serializedKeySize() != ConsumerRecord.NULL_SIZE
         || record.serializedValueSize() != ConsumerRecord.NULL_SIZE) {
       return attached;

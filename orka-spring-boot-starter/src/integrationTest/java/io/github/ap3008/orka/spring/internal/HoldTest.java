@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.spring.internal;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.stream.Collectors.toSet;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,10 +31,12 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.internals.RecordHeader;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -104,7 +107,8 @@ class HoldTest {
   })
   void holdsTheFailedCustomerAndHandlesTheOthers(String ackMode, String failure) throws Exception {
     createTopic(1);
-    send(0, "sam", "fail deposit");
+    var notText = "fail deposit \u00ff".getBytes(ISO_8859_1);
+    send(0, "sam", notText);
     send(0, "priya", "deposit");
     send(0, "sam", "withdrawal");
 
@@ -112,15 +116,15 @@ class HoldTest {
       await().atMost(TIMEOUT).until(() -> held().size() == 2);
       awaitProgress(0, 3);
 
-      assertThat(runs(app)).containsExactly("0 sam fail deposit", "0 priya deposit");
-      assertThat(held()).containsExactly("0 fail deposit", "0 withdrawal");
+      assertThat(runs(app)).containsExactly("0 sam fail deposit \ufffd", "0 priya deposit");
+      assertThat(held()).containsExactly("0 fail deposit \\377", "0 withdrawal");
       assertThat(query("select last_error from orka.held_event where topic = ? and attempts = 1"))
           .containsExactly(failure + ": boom");
 
       var event = claim().event();
       assertThat(event.position()).isZero();
       assertThat(event.key()).isEqualTo("sam".getBytes(UTF_8));
-      assertThat(event.value()).isEqualTo("fail deposit".getBytes(UTF_8));
+      assertThat(event.value()).isEqualTo(notText);
       assertThat(event.headers()).extracting(RawEvent.Header::name).containsExactly("trace");
       assertThat(event.headers().getFirst().value()).isEqualTo("abc".getBytes(UTF_8));
     }
@@ -132,7 +136,7 @@ class HoldTest {
   void healthyEventsNeverTouchTheDatabase(String ackMode) throws Exception {
     createTopic(1);
     try (var app = start("spring.kafka.listener.ack-mode=" + ackMode)) {
-      send(0, "priya", "first");
+      send(0, "sam", "fail deposit");
       awaitProgress(0, 1);
       var database = app.getBean(WatchedDatabase.class);
       assertThat(database.statements.getAndSet(0)).isPositive();
@@ -147,7 +151,10 @@ class HoldTest {
     }
   }
 
-  /** G2: the next owner loads the holds before it handles anything. */
+  /**
+   * G2: the next owner loads the holds before it handles anything. Moving progress back to the held
+   * event is what a crash right after holding it looks like, so Kafka delivers it again.
+   */
   @ParameterizedTest
   @ValueSource(strings = {"RECORD", "BATCH"})
   void customersStayOnHoldAfterARestart(String ackMode) throws Exception {
@@ -156,6 +163,10 @@ class HoldTest {
     send(0, "sam", "fail deposit");
     try (var app = start(setting)) {
       awaitProgress(0, 1);
+    }
+    try (var admin = Admin.create(kafka())) {
+      var start = Map.of(new TopicPartition(topic, 0), new OffsetAndMetadata(0));
+      admin.alterConsumerGroupOffsets(topic, start).all().get();
     }
 
     send(0, "sam", "withdrawal");
@@ -169,10 +180,12 @@ class HoldTest {
   }
 
   /** G2 and G3, with one listener object that serves three threads. */
-  @Test
-  void eachPartitionKeepsItsOwnHolds() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"RECORD", "BATCH"})
+  void eachPartitionKeepsItsOwnHolds(String ackMode) throws Exception {
     createTopic(6);
-    try (var app = start("spring.kafka.listener.concurrency=3")) {
+    try (var app =
+        start("spring.kafka.listener.concurrency=3", "spring.kafka.listener.ack-mode=" + ackMode)) {
       for (int partition = 0; partition < 6; partition++) {
         send(partition, "sam", partition % 2 == 0 ? "fail deposit" : "deposit");
         send(partition, "sam", "withdrawal");
@@ -353,9 +366,13 @@ class HoldTest {
   }
 
   private void send(int partition, String key, String value) throws Exception {
+    send(partition, key, value.getBytes(UTF_8));
+  }
+
+  private void send(int partition, String key, byte[] value) throws Exception {
     var trace = new RecordHeader("trace", "abc".getBytes(UTF_8));
     try (var producer =
-        new KafkaProducer<>(kafka(), new StringSerializer(), new StringSerializer())) {
+        new KafkaProducer<>(kafka(), new StringSerializer(), new ByteArraySerializer())) {
       producer.send(new ProducerRecord<>(topic, partition, key, value, List.of(trace))).get();
     }
   }
@@ -384,7 +401,7 @@ class HoldTest {
   /** The partition and value of every stored event, in order. */
   private List<String> held() {
     return query(
-        "select partition || ' ' || convert_from(record_value, 'UTF8') from orka.held_event"
+        "select partition || ' ' || encode(record_value, 'escape') from orka.held_event"
             + " where topic = ? order by partition, record_offset");
   }
 
