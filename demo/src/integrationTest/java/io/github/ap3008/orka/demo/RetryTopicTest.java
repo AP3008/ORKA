@@ -23,15 +23,15 @@ class RetryTopicTest extends RetryTopicTraffic {
    */
   @ParameterizedTest
   @ValueSource(longs = {0, 5})
-  void withdrawalRunsBeforeTheDepositAndBreaksG2(long arrivalSeconds) {
-    var report = run(FAILURE, Duration.ofSeconds(arrivalSeconds));
+  void withdrawalRunsBeforeTheDepositAndBreaksG2(long arrivalDelay) {
+    var report = sendAndCheck(FAILURE, Duration.ofSeconds(arrivalDelay));
 
     var deposit = runsOf(SAM_DEPOSIT);
     var depositSuccess = deposit.getLast();
     var withdrawal = runsOf(SAM_WITHDRAWAL).getFirst();
     var priya = runsOf(PRIYA_DEPOSIT).getLast();
     System.out.printf(
-        "TRADE-OFF: Spring retry topics (waits 1 s, doubling, up to 60 s), Sam failing for %d s,"
+        "TRADE-OFF: Spring retry topics with growing waits, Sam failing for %d s,"
             + " withdrawal sent %d ms after the deposit: Sam's withdrawal first ran (%s) %d ms"
             + " BEFORE his deposit succeeded on run %d. Priya's deposit finished %d ms after it"
             + " was sent. Order checker: %s%n",

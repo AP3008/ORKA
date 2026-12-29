@@ -46,13 +46,13 @@ abstract class RetryTopicTraffic {
   @Autowired private KafkaListenerEndpointRegistry listeners;
 
   /**
-   * Runs the traffic until every event has succeeded.
+   * Sends the traffic, waits until every event has succeeded and checks the order.
    *
    * @param failure how long Sam's events fail, zero for never
-   * @param arrival how long after Sam's deposit the other two events are sent; they never go out
-   *     before the deposit's first run has finished
+   * @param arrivalDelay how long after Sam's deposit the other two events are sent, zero for at
+   *     once
    */
-  Report run(Duration failure, Duration arrival) {
+  Report sendAndCheck(Duration failure, Duration arrivalDelay) {
     await()
         .atMost(TIMEOUT)
         .until(() ->
@@ -62,29 +62,19 @@ abstract class RetryTopicTraffic {
     var start = Instant.now();
     failures.add("sam", start, start.plus(failure), Duration.ZERO);
     send(SAM_DEPOSIT);
-    await()
-        .atMost(TIMEOUT)
-        .until(() -> !runLog.runs().isEmpty() && !Instant.now().isBefore(start.plus(arrival)));
+    await().atMost(TIMEOUT).until(() -> !Instant.now().isBefore(start.plus(arrivalDelay)));
     send(PRIYA_DEPOSIT);
     send(SAM_WITHDRAWAL);
 
     await()
         .atMost(TIMEOUT)
-        .until(() -> runLog.runs().stream().filter(HandlerRun::succeeded).count() >= EVENTS.size());
+        .until(() ->
+            history().stream().filter(Run::succeeded).map(Run::event).distinct().count()
+                == EVENTS.size());
     assertEquals(EVENTS.size(), jdbc.queryForObject("select count(*) from ledger", Integer.class));
 
     var arrivals = EVENTS.stream().map(e -> new Event(e.customer(), e.sequenceNumber())).toList();
-    var history =
-        runLog.runs().stream()
-            .map(run ->
-                new Run(
-                    new Event(run.customer(), run.sequenceNumber()),
-                    run.startTime(),
-                    run.finishTime(),
-                    run.succeeded(),
-                    false))
-            .toList();
-    return OrderChecker.check(arrivals, history, Map.of(), Set.of());
+    return OrderChecker.check(arrivals, history(), Map.of(), Set.of());
   }
 
   /** Returns the runs of one event, in the order they finished. */
@@ -93,6 +83,18 @@ abstract class RetryTopicTraffic {
         .filter(run ->
             run.customer().equals(event.customer())
                 && run.sequenceNumber() == event.sequenceNumber())
+        .toList();
+  }
+
+  private List<Run> history() {
+    return runLog.runs().stream()
+        .map(run ->
+            new Run(
+                new Event(run.customer(), run.sequenceNumber()),
+                run.startTime(),
+                run.finishTime(),
+                run.succeeded(),
+                false))
         .toList();
   }
 
