@@ -19,3 +19,4 @@ Progress is saved before every stored event, so after a crash at most one stored
 
 - Some of these failures are rare. In a throwaway simulation, switching off one rule failed in as few as 5 of 3,000 random runs, so each rule needs a test that forces the exact timing. Random runs alone prove nothing.
 - The last two rules came from building the owner's half. In another throwaway simulation, adding the key only after the store answered broke the order in 7,923 of 300,000 random runs.
+- Workers never lock `partition_claim`, not even with `for share`. A steady stream of shared locks overtakes an owner that waits `for update`, until its call times out. It would also hide a missing `held_key` lock: with both locks, the test for the first rule can't fail.

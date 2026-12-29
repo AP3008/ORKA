@@ -23,8 +23,9 @@ import org.jspecify.annotations.Nullable;
  * Keeps holds in PostgreSQL, in the tables of {@link PostgresSchema}.
  *
  * <p>Every transaction locks rows in the order {@code partition_claim}, {@code held_key}, {@code
- * held_event}, because any other order can deadlock. It runs on a connection of its own from the
- * {@link DataSource}, which must never hand out one that is bound to the caller's transaction.
+ * held_event}, because any other order can deadlock. A worker's skip the first (ADR 0008). It runs
+ * on a connection of its own from the {@link DataSource}, which must never hand out one that is
+ * bound to the caller's transaction.
  */
 public final class PostgresHoldStore implements HoldStore, LeaseStore {
 
@@ -335,8 +336,9 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
 
   /**
    * Runs one transaction and hands the connection back as it was. The isolation level and the
-   * timeout are set for this transaction only, so the pool's next user never sees them. The timeout
-   * is the server's, so it also ends a wait for a row lock.
+   * timeouts are set for this transaction only, so the pool's next user never sees them. The
+   * timeouts are the server's: one also ends a wait for a row lock, the other rolls back when this
+   * instance stops halfway, which would otherwise keep the partition locked.
    */
   private <T> T inTransaction(Work<T> work) {
     Connection connection;
@@ -353,6 +355,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
         try (var settings = connection.createStatement()) {
           settings.execute("set transaction isolation level read committed");
           settings.execute("set local statement_timeout = '5s'");
+          settings.execute("set local idle_in_transaction_session_timeout = '5s'");
         }
         result = work.run(new Transaction(connection));
         connection.commit();

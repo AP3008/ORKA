@@ -113,14 +113,18 @@ class PostgresWorkerTest {
     long start = System.nanoTime();
     assertTrue(worker.round());
     while (!worker.round()) {
-      Thread.onSpinWait();
+      assertTrue(since(start).toSeconds() < 30, "The key is never due again");
     }
-    var waited = Duration.ofNanos(System.nanoTime() - start);
+    var waited = since(start);
 
     assertEquals(List.of(1L, 1L, 2L), ran);
     assertEquals(List.of(false, false, false), claimedByAnother);
     assertTrue(waited.toMillis() >= 900, waited::toString);
     assertFalse(store.append(PARTITION, epoch, SAM, event(3)));
+  }
+
+  private static Duration since(long start) {
+    return Duration.ofNanos(System.nanoTime() - start);
   }
 
   private interface Handler {

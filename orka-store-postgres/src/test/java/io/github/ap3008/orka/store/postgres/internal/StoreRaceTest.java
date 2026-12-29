@@ -3,6 +3,8 @@ package io.github.ap3008.orka.store.postgres.internal;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
@@ -15,6 +17,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -29,9 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Pauses the owner's {@code hold} right before it commits and runs a second call meanwhile. The
- * broken versions change the store's SQL on its way to PostgreSQL, so the published code needs no
- * switch.
+ * Pauses one call right before it commits and runs a second one meanwhile. The broken versions
+ * change the store's SQL on its way to PostgreSQL, so the published code needs no switch.
  */
 @Timeout(60)
 class StoreRaceTest {
@@ -115,6 +117,19 @@ class StoreRaceTest {
     assertFalse(stored.waited());
     assertFalse(stored.result());
     assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isPresent());
+  }
+
+  @Test
+  void g5OwnerThatStopsInsideItsHoldLosesItAndThePartition() throws Exception {
+    var holding = startAndPause(this::hold, REAL);
+
+    var takeover = takeOverWithin(Duration.ofSeconds(10));
+    resume.countDown();
+
+    assertEquals(List.of(), takeover.heldKeys());
+    var failure = assertThrows(ExecutionException.class, holding::get);
+    assertInstanceOf(IllegalStateException.class, failure.getCause());
+    assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isEmpty());
   }
 
   @Test
@@ -250,10 +265,11 @@ class StoreRaceTest {
 
   private <T> SecondCall<T> duringAHold(UnaryOperator<String> sql, Function<HoldStore, T> call)
       throws Exception {
-    return during(
-        store -> store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ofSeconds(1)),
-        sql,
-        call::apply);
+    return during(this::hold, sql, call::apply);
+  }
+
+  private void hold(HoldStore store) {
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ofSeconds(1));
   }
 
   /** Pauses the first call right before it commits, and runs the second one meanwhile. */
@@ -262,21 +278,41 @@ class StoreRaceTest {
       UnaryOperator<String> sql,
       Function<PostgresHoldStore, T> secondCall)
       throws Exception {
-    var first = new Interceptor();
-    first.sql = sql;
-    first.beforeCommit = this::pause;
     var second = new Interceptor();
     second.sql = sql;
 
-    var pausing =
-        threads.submit(() -> firstCall.accept(new PostgresHoldStore(first.over(database))));
-    paused.await();
+    var pausing = startAndPause(firstCall, sql);
     var calling =
         threads.submit(() -> secondCall.apply(new PostgresHoldStore(second.over(database))));
     boolean waited = waitsForALock(calling);
     resume.countDown();
     pausing.get();
     return new SecondCall<>(calling.get(), waited);
+  }
+
+  /** Starts a call and returns once it is about to commit. */
+  private Future<?> startAndPause(Consumer<PostgresHoldStore> call, UnaryOperator<String> sql)
+      throws InterruptedException {
+    var first = new Interceptor();
+    first.sql = sql;
+    first.beforeCommit = this::pause;
+    var pausing = threads.submit(() -> call.accept(new PostgresHoldStore(first.over(database))));
+    paused.await();
+    return pausing;
+  }
+
+  /** Tries again like an owner does, because its own wait for the lock can time out first. */
+  private static Takeover takeOverWithin(Duration limit) {
+    long start = System.nanoTime();
+    while (true) {
+      try {
+        return new PostgresHoldStore(database).takeOver(PARTITION, 0);
+      } catch (IllegalStateException e) {
+        if (System.nanoTime() - start > limit.toNanos()) {
+          throw e;
+        }
+      }
+    }
   }
 
   private void pause() {

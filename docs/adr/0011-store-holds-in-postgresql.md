@@ -12,7 +12,7 @@ When an instance dies, another one takes over its partitions and must see the sa
 ## Consequences
 
 - ORKA uses the primary `DataSource`, or one marked `@OrkaDataSource`, which allows a separate database for teams that want one.
-- ORKA must never join the handler's transactions. Its queries time out after 5 s.
+- ORKA must never join the handler's transactions. Its queries time out after 5 s. PostgreSQL also ends a transaction that has been idle for 5 s, or an instance that vanishes halfway would keep its partition locked for hours.
 - Kafka's event timestamp is stored as a `bigint`, exactly as it arrived. Kafka allows any 64-bit number there, for example nanoseconds sent by mistake, and `timestamptz` can't store all of them. Such an event could never be held, and its partition would stay stopped.
 - `orka.migrate=false` turns off automatic table creation for teams that run the SQL themselves.
 - If the database is down, ORKA can't hold anything and the partition waits.
