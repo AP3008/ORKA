@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [feat/ada-117-signed-releases]
 
 permissions:
   contents: read
