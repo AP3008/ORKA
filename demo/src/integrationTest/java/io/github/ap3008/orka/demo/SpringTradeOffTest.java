@@ -66,12 +66,13 @@ class SpringTradeOffTest {
       var delay = delay(priya);
       var windowLeft = Duration.between(priya.scheduledSendTime(), windowEnd);
       System.out.printf(
-          "TRADE-OFF: blocking retry: Priya's deposit finished %d ms after it was sent, when %d ms"
-              + " of Sam's failure window were left. Sam's deposit took %d attempts.%n",
-          delay.toMillis(), windowLeft.toMillis(), deposit.size());
+          "TRADE-OFF: blocking retry: Priya's deposit was sent with %d ms of Sam's failure window"
+              + " left and finished %d ms after it was sent. Sam's deposit took %d attempts.%n",
+          windowLeft.toMillis(), delay.toMillis(), deposit.size());
 
       assertFalse(deposit.getFirst().succeeded());
       assertTrue(windowLeft.isPositive());
+      assertTrue(withdrawal.scheduledSendTime().isBefore(windowEnd));
       assertTrue(delay.compareTo(windowLeft) >= 0);
       assertTrue(priya.succeeded());
 
@@ -97,13 +98,18 @@ class SpringTradeOffTest {
       awaitRun("sam", WITHDRAWAL);
 
       var deposit = runs("sam", DEPOSIT);
+      var priya = onlyRun("priya", DEPOSIT);
       var withdrawal = onlyRun("sam", WITHDRAWAL);
       System.out.printf(
-          "TRADE-OFF: default settings: Priya's deposit finished %d ms after it was sent, while"
-              + " Sam's failure window was still open. Sam's deposit was dropped after %d attempts,"
-              + " and his withdrawal ran without it.%n",
-          delay(onlyRun("priya", DEPOSIT)).toMillis(), deposit.size());
+          "TRADE-OFF: default settings: Priya's deposit was sent and finished inside Sam's failure"
+              + " window, %d ms after it was sent. Sam's deposit had %d attempts, %d successful."
+              + " His later withdrawal succeeded: %s.%n",
+          delay(priya).toMillis(),
+          deposit.size(),
+          deposit.stream().filter(HandlerRun::succeeded).count(),
+          withdrawal.succeeded());
 
+      assertTrue(priya.succeeded());
       assertEquals(10, deposit.size());
       assertTrue(deposit.stream().noneMatch(HandlerRun::succeeded));
       assertTrue(withdrawal.succeeded());

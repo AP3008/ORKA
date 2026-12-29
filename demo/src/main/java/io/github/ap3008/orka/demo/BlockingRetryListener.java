@@ -29,8 +29,9 @@ class BlockingRetryListener {
   }
 
   /**
-   * Spring Boot gives this handler to every listener. The empty classifications also retry the
-   * exception types that Spring otherwise gives up on at once, such as {@link ClassCastException}.
+   * Spring Boot gives this error handler to every listener. The empty classifications also retry
+   * the exception types that Spring otherwise gives up on at once, such as {@link
+   * ClassCastException}.
    */
   @Bean
   static DefaultErrorHandler blockingRetry() {
