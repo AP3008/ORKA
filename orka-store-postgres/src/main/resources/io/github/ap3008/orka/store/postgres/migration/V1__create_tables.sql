@@ -20,6 +20,9 @@ create table orka.held_key (
   primary key (group_id, topic, partition, key_hash)
 );
 
+create index held_key_due on orka.held_key (group_id, topic, next_attempt_at)
+  where state = 'WAITING';
+
 create table orka.held_event (
   group_id text,
   topic text,
