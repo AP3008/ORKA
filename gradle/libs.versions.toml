@@ -15,8 +15,10 @@ jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib" }
 nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
 postgresql = { module = "org.postgresql:postgresql" }
+reactor-core = { module = "io.projectreactor:reactor-core" }
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
 spring-boot-starter-jackson = { module = "org.springframework.boot:spring-boot-starter-jackson" }
 spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }

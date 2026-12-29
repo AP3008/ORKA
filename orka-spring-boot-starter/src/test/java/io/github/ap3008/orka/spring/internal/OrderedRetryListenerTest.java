@@ -61,7 +61,7 @@ class OrderedRetryListenerTest {
             (record, acknowledgment, consumer) -> {});
     var factory = new DefaultKafkaConsumerFactory<Long, Long>(Map.of());
     var container = new ConcurrentMessageListenerContainer<>(factory, settings);
-    OrderedRetryListener.wrap(container);
+    OrderedRetryListener.wrap(container, "handle");
     return (AcknowledgingConsumerAwareMessageListener<Long, Long>)
         container.getContainerProperties().getMessageListener();
   }
