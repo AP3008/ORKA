@@ -16,4 +16,4 @@ When an instance dies, another one takes over its partitions and must see the sa
 - Kafka's event timestamp is stored as a `bigint`, exactly as it arrived. Kafka allows any 64-bit number there, for example nanoseconds sent by mistake, and `timestamptz` can't store all of them. Such an event could never be held, and its partition would stay stopped.
 - `orka.migrate=false` turns off automatic table creation for teams that run the SQL themselves.
 - If the database is down, ORKA can't hold anything and the partition waits.
-- `core` only knows the `HoldStore` interface, so another database can be added without touching the logic.
+- `core` only knows the `HoldStore` and `LeaseStore` interfaces, so another database can be added without touching the logic.

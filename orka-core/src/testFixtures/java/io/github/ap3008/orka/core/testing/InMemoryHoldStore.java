@@ -2,30 +2,68 @@ package io.github.ap3008.orka.core.testing;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 
-/** A {@link HoldStore} for tests. It outlives the owners that use it, like a database. */
-public final class InMemoryHoldStore implements HoldStore {
+/**
+ * Both halves of the store, for tests. It outlives the owners and workers that use it, like a
+ * database.
+ */
+public final class InMemoryHoldStore implements HoldStore, LeaseStore {
+
+  private static final class Hold {
+    final Duration firstRetry;
+    Instant nextAttempt;
+
+    /** Null while no worker has claimed the key. */
+    UUID token;
+
+    Instant leaseUntil = Instant.MIN;
+
+    Hold(Instant created, Duration firstRetry) {
+      this.firstRetry = firstRetry;
+      this.nextAttempt = created.plus(firstRetry);
+    }
+
+    void giveUpLease(Instant nextAttempt) {
+      this.nextAttempt = nextAttempt;
+      token = null;
+      leaseUntil = Instant.MIN;
+    }
+  }
 
   private static final class Partition {
     long epoch;
 
-    /** The first retry delay of each hold, by key hash. */
-    final Map<ByteBuffer, Duration> holds = new HashMap<>();
+    /** By key hash. */
+    final Map<ByteBuffer, Hold> holds = new HashMap<>();
 
     /** By position. A handled event is empty, because its contents are wiped. */
     final TreeMap<Long, Optional<HeldEvent>> events = new TreeMap<>();
   }
 
   private final Map<GroupPartition, Partition> partitions = new HashMap<>();
+  private final InstantSource clock;
+
+  public InMemoryHoldStore() {
+    this(InstantSource.system());
+  }
+
+  public InMemoryHoldStore(InstantSource clock) {
+    this.clock = clock;
+  }
 
   @Override
   public synchronized Takeover takeOver(GroupPartition id, long savedProgress) {
@@ -61,9 +99,71 @@ public final class InMemoryHoldStore implements HoldStore {
       Duration firstRetry) {
     var partition = checkEpoch(id, epoch);
     if (!partition.events.containsKey(event.position())) {
-      partition.holds.putIfAbsent(ByteBuffer.wrap(keyHash), firstRetry);
+      partition.holds.putIfAbsent(ByteBuffer.wrap(keyHash), new Hold(clock.instant(), firstRetry));
       store(partition, new HeldEvent(keyHash, event, 1, error));
     }
+  }
+
+  @Override
+  public synchronized Lease claim(String group, String topic, Duration length) {
+    var now = clock.instant();
+    record Due(GroupPartition id, ByteBuffer key, Hold hold) {}
+    return partitions.entrySet().stream()
+        .filter(entry -> entry.getKey().group().equals(group))
+        .filter(entry -> entry.getKey().topic().equals(topic))
+        .flatMap(entry ->
+            entry.getValue().holds.entrySet().stream()
+                .map(hold -> new Due(entry.getKey(), hold.getKey(), hold.getValue())))
+        .filter(due -> !due.hold().nextAttempt.isAfter(now))
+        .filter(due -> !due.hold().leaseUntil.isAfter(now))
+        .min(Comparator.comparing(due -> due.hold().nextAttempt))
+        .map(due -> {
+          due.hold().token = UUID.randomUUID();
+          due.hold().leaseUntil = now.plus(length);
+          var oldest = oldest(partition(due.id()), due.key()).orElseThrow();
+          return new Lease(due.id(), due.key().array(), due.hold().token, oldest.event());
+        })
+        .orElse(null);
+  }
+
+  @Override
+  public synchronized void renew(Lease lease, Duration length) {
+    holdOf(lease).ifPresent(hold -> hold.leaseUntil = clock.instant().plus(length));
+  }
+
+  @Override
+  public synchronized Lease succeeded(Lease lease, Duration leaseForNext) {
+    var hold = holdOf(lease).orElse(null);
+    if (hold == null) {
+      return null;
+    }
+    var partition = partition(lease.partition());
+    partition.events.replace(lease.event().position(), Optional.empty());
+    var next = liftOrNext(partition, ByteBuffer.wrap(lease.keyHash())).orElse(null);
+    if (next == null) {
+      return null;
+    }
+    if (leaseForNext == null) {
+      hold.giveUpLease(clock.instant());
+      return null;
+    }
+    hold.leaseUntil = clock.instant().plus(leaseForNext);
+    return new Lease(lease.partition(), lease.keyHash(), lease.token(), next.event());
+  }
+
+  @Override
+  public synchronized void failed(Lease lease, String error, Duration delay) {
+    holdOf(lease)
+        .ifPresent(hold -> {
+          partition(lease.partition())
+              .events
+              .computeIfPresent(
+                  lease.event().position(),
+                  (position, stored) ->
+                      stored.map(held ->
+                          new HeldEvent(held.keyHash(), held.event(), held.attempts() + 1, error)));
+          hold.giveUpLease(clock.instant().plus(delay));
+        });
   }
 
   /** Records a held event as handled, and lifts the hold if it was the key's last one. */
@@ -71,11 +171,12 @@ public final class InMemoryHoldStore implements HoldStore {
     var partition = partition(id);
     var key = ByteBuffer.wrap(partition.events.get(position).orElseThrow().keyHash());
     partition.events.put(position, Optional.empty());
-    if (partition.events.values().stream()
-        .flatMap(Optional::stream)
-        .noneMatch(event -> ByteBuffer.wrap(event.keyHash()).equals(key))) {
-      partition.holds.remove(key);
-    }
+    liftOrNext(partition, key);
+  }
+
+  /** Whether an event is stored at a position without its contents. */
+  public synchronized boolean isWiped(GroupPartition id, long position) {
+    return Optional.empty().equals(partition(id).events.get(position));
   }
 
   /** The held event at a position, or empty if there is none. */
@@ -85,7 +186,30 @@ public final class InMemoryHoldStore implements HoldStore {
 
   /** How long after it was created a hold is first due. */
   public synchronized Duration firstRetry(GroupPartition id, byte[] keyHash) {
-    return partition(id).holds.get(ByteBuffer.wrap(keyHash));
+    return partition(id).holds.get(ByteBuffer.wrap(keyHash)).firstRetry;
+  }
+
+  /** The key's hold, or empty if the lease is lost. */
+  private Optional<Hold> holdOf(Lease lease) {
+    return Optional.ofNullable(
+            partition(lease.partition()).holds.get(ByteBuffer.wrap(lease.keyHash())))
+        .filter(hold -> lease.token().equals(hold.token));
+  }
+
+  /** The key's oldest held event. If there is none, lifts the hold. */
+  private static Optional<HeldEvent> liftOrNext(Partition partition, ByteBuffer key) {
+    var next = oldest(partition, key);
+    if (next.isEmpty()) {
+      partition.holds.remove(key);
+    }
+    return next;
+  }
+
+  private static Optional<HeldEvent> oldest(Partition partition, ByteBuffer key) {
+    return partition.events.values().stream()
+        .flatMap(Optional::stream)
+        .filter(event -> ByteBuffer.wrap(event.keyHash()).equals(key))
+        .findFirst();
   }
 
   private static void store(Partition partition, HeldEvent stored) {
