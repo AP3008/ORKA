@@ -62,7 +62,7 @@ configure(subprojects.filter { it.name.startsWith("orka-") }) {
     }
 }
 
-configure(listOf(project(":orka-spring-boot-starter"))) {
+configure(listOf(project(":orka-spring-boot-starter"), project(":demo"))) {
     val integrationTest = the<SourceSetContainer>().create("integrationTest")
 
     configurations["integrationTestImplementation"].extendsFrom(configurations["testImplementation"])
