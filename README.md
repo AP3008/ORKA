@@ -14,7 +14,7 @@ You need a JDK 25, and Docker running for the tests that use Kafka or PostgreSQL
 
 ## Checks
 
-This checks formatting, common mistakes and possible null errors, and runs the tests:
+This checks formatting, common mistakes and possible null errors, and runs all tests that don't need Kafka. Some of them start PostgreSQL, so Docker must be running:
 
 ```sh
 ./gradlew check
