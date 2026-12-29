@@ -169,7 +169,9 @@ class DatabaseStartupTest {
             .withPropertyValues(
                 "orka.migrate=false",
                 "spring.datasource.username=reader",
-                "spring.datasource.password=reader")
+                "spring.datasource.password=reader",
+                "spring.datasource.hikari.maximum-pool-size=1",
+                "spring.datasource.hikari.connection-init-sql=set statement_timeout = '77s'")
             .withBean(OrderedListener.class);
 
     withoutMigrate.run(context ->
@@ -189,9 +191,34 @@ class DatabaseStartupTest {
 
     database.execute("grant usage on schema orka to reader");
     database.execute("grant select on all tables in schema orka to reader");
-    withoutMigrate.run(context -> assertThat(context).hasNotFailed());
+    withoutMigrate.run(context -> {
+      assertThat(context).hasNotFailed();
+      var pool = new JdbcTemplate(context.getBean(DataSource.class));
+      assertThat(pool.queryForObject("show statement_timeout", String.class)).isEqualTo("77s");
+    });
     assertThat(database.tables())
         .containsExactly("orka.held_event", "orka.held_key", "orka.partition_claim");
+  }
+
+  /** ADR 0011. Someone may be changing the tables by hand while the app starts. */
+  @Test
+  @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void withoutMigrateItDoesNotWaitForeverForALockedTable() throws SQLException {
+    var settings = app.withPropertyValues(database.settings()).withBean(OrderedListener.class);
+    settings.run(context -> assertThat(context).hasNotFailed());
+
+    try (var other = database.connect().getConnection();
+        var statement = other.createStatement()) {
+      other.setAutoCommit(false);
+      statement.execute("lock table orka.held_key in access exclusive mode");
+
+      settings
+          .withPropertyValues("orka.migrate=false")
+          .run(context -> {
+            assertRefused(context, "could not check its tables", "within 5 seconds");
+            assertThat(context.getStartupFailure()).hasMessageNotContaining("create");
+          });
+    }
   }
 
   @Test
