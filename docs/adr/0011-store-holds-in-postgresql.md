@@ -15,4 +15,4 @@ When an instance dies, another one takes over its partitions and must see the sa
 - ORKA must never join the handler's transactions. Its queries time out after 5 s.
 - `orka.migrate=false` turns off automatic table creation for teams that run the SQL themselves.
 - If the database is down, ORKA can't hold anything and the partition waits.
-- `core` only knows the `HoldStore` interface, so another database can be added without touching the logic.
+- `core` only knows the `HoldStore` and `LeaseStore` interfaces, so another database can be added without touching the logic.

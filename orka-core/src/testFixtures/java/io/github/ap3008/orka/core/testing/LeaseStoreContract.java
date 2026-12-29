@@ -131,7 +131,7 @@ public abstract class LeaseStoreContract {
     assertTrue(append(SAM, 2));
     var first = claim(LATER);
 
-    var second = leases().succeeded(first, true);
+    var second = leases().succeeded(first, LATER);
 
     assertNotNull(second);
     assertEquals(first.token(), second.token());
@@ -148,14 +148,14 @@ public abstract class LeaseStoreContract {
     var first = claim(LATER);
     assertTrue(append(SAM, 3));
 
-    var last = leases().succeeded(first, true);
+    var last = leases().succeeded(first, LATER);
     assertNotNull(last);
     assertEquals(3, last.event().position());
     assertTrue(append(SAM, 4));
-    last = leases().succeeded(last, true);
+    last = leases().succeeded(last, LATER);
     assertNotNull(last);
 
-    assertNull(leases().succeeded(last, true));
+    assertNull(leases().succeeded(last, LATER));
     assertFalse(append(SAM, 5));
     assertTrue(append(PRIYA, 5));
   }
@@ -165,22 +165,22 @@ public abstract class LeaseStoreContract {
     hold(SAM, 1, NOW);
     append(SAM, 2);
     var first = claim(LATER);
-    leases().succeeded(first, true);
+    leases().succeeded(first, LATER);
 
-    assertGoesOnWithEvent2(leases().succeeded(first, true));
+    assertGoesOnWithEvent2(leases().succeeded(first, LATER));
     append(SAM, 3);
     assertFalse(isWiped(PARTITION, 1));
-    assertGoesOnWithEvent2(leases().succeeded(first, true));
+    assertGoesOnWithEvent2(leases().succeeded(first, LATER));
   }
 
   @Test
   void g5RepeatedSuccessLeavesALaterHoldAlone() {
     hold(SAM, 1, NOW);
     var lease = claim(LATER);
-    leases().succeeded(lease, true);
+    leases().succeeded(lease, LATER);
     hold(SAM, 2, NOW);
 
-    assertNull(leases().succeeded(lease, true));
+    assertNull(leases().succeeded(lease, LATER));
 
     assertTrue(heldEvent(PARTITION, 2).isPresent());
     assertEquals(2, claim(LATER).event().position());
@@ -193,8 +193,9 @@ public abstract class LeaseStoreContract {
     var lease = claim(LATER);
     hold(PRIYA, 3, NOW);
 
-    assertNull(leases().succeeded(lease, false));
-    assertNull(leases().succeeded(lease, false));
+    assertNull(leases().succeeded(lease, null));
+    assertNull(leases().succeeded(lease, null));
+    leases().renew(lease, LATER);
 
     assertTrue(isWiped(PARTITION, 1));
     assertEquals(3, claim(LATER).event().position());
@@ -205,7 +206,7 @@ public abstract class LeaseStoreContract {
   void g4LeaseThatIsNotKeptStillLiftsAnEmptyHold() {
     hold(SAM, 1, NOW);
 
-    assertNull(leases().succeeded(claim(LATER), false));
+    assertNull(leases().succeeded(claim(LATER), null));
 
     assertFalse(append(SAM, 2));
   }
@@ -218,6 +219,7 @@ public abstract class LeaseStoreContract {
 
     leases().failed(lease, "first", NOW);
     leases().failed(lease, "repeated", LATER);
+    leases().renew(lease, LATER);
 
     assertEquals(2, heldEvent(PARTITION, 1).orElseThrow().attempts());
     assertEquals("first", heldEvent(PARTITION, 1).orElseThrow().error());
@@ -236,15 +238,15 @@ public abstract class LeaseStoreContract {
     var lost = claim(NOW);
     var current = claim(NOW);
 
-    assertNull(leases().succeeded(lost, true));
-    assertNull(leases().succeeded(lost, false));
+    assertNull(leases().succeeded(lost, LATER));
+    assertNull(leases().succeeded(lost, null));
     leases().failed(lost, "late", LATER);
     leases().renew(lost, LATER);
 
     var held = heldEvent(PARTITION, 1).orElseThrow();
     assertEquals(1, held.attempts());
     assertEquals(ERROR, held.error());
-    assertGoesOnWithEvent2(leases().succeeded(current, true));
+    assertGoesOnWithEvent2(leases().succeeded(current, NOW));
     assertEquals(2, claim(LATER).event().position());
   }
 
@@ -264,9 +266,19 @@ public abstract class LeaseStoreContract {
   void g5ExpiredLeaseThatNobodyClaimedStillRecords() {
     hold(SAM, 1, NOW);
 
-    assertNull(leases().succeeded(claim(NOW), true));
+    assertNull(leases().succeeded(claim(NOW), LATER));
 
     assertTrue(isWiped(PARTITION, 1));
+    assertNoneDue();
+  }
+
+  @Test
+  void g2NextEventStartsUnderALiveLease() {
+    hold(SAM, 1, NOW);
+    append(SAM, 2);
+
+    assertGoesOnWithEvent2(leases().succeeded(claim(NOW), LATER));
+
     assertNoneDue();
   }
 

@@ -24,7 +24,7 @@ import java.util.UUID;
 public final class InMemoryHoldStore implements HoldStore, LeaseStore {
 
   private static final class Hold {
-    final Instant created;
+    final Duration firstRetry;
     Instant nextAttempt;
 
     /** Null while no worker has claimed the key. */
@@ -33,7 +33,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
     Instant leaseUntil = Instant.MIN;
 
     Hold(Instant created, Duration firstRetry) {
-      this.created = created;
+      this.firstRetry = firstRetry;
       this.nextAttempt = created.plus(firstRetry);
     }
 
@@ -132,7 +132,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
   }
 
   @Override
-  public synchronized Lease succeeded(Lease lease, boolean keepLease) {
+  public synchronized Lease succeeded(Lease lease, Duration leaseForNext) {
     var hold = holdOf(lease).orElse(null);
     if (hold == null) {
       return null;
@@ -143,10 +143,11 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
     if (next == null) {
       return null;
     }
-    if (!keepLease) {
+    if (leaseForNext == null) {
       hold.giveUpLease(clock.instant());
       return null;
     }
+    hold.leaseUntil = clock.instant().plus(leaseForNext);
     return new Lease(lease.partition(), lease.keyHash(), lease.token(), next.event());
   }
 
@@ -185,8 +186,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
 
   /** How long after it was created a hold is first due. */
   public synchronized Duration firstRetry(GroupPartition id, byte[] keyHash) {
-    var hold = partition(id).holds.get(ByteBuffer.wrap(keyHash));
-    return Duration.between(hold.created, hold.nextAttempt);
+    return partition(id).holds.get(ByteBuffer.wrap(keyHash)).firstRetry;
   }
 
   /** The key's hold, or empty if the lease is lost. */

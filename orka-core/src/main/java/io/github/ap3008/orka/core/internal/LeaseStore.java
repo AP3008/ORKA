@@ -30,6 +30,9 @@ public interface LeaseStore {
    * retry, are due, and have no live lease. A key is due from the exact time of its next attempt,
    * and a lease is live until, not including, the time it expires.
    *
+   * <p>The oldest event is looked up once the key is claimed. Until then, another worker may still
+   * be finishing it.
+   *
    * <p>If the answer is lost, nobody runs the claimed key until its lease expires.
    *
    * @return null if there is no such key
@@ -47,11 +50,11 @@ public interface LeaseStore {
    * <p>If the event is already recorded, or its row is gone, no other event is touched and the
    * answer is the same as the first time. If the lease is lost, nothing changes.
    *
-   * @param keepLease whether to go on with the key's next event; if not, the lease is given up and
-   *     the key is due at once
+   * @param leaseForNext how long from now the lease lasts for the key's next event, so that it
+   *     never starts under an expired lease; or null to give up the lease, with the key due at once
    * @return the same lease with the key's next event, or null if this worker is done with the key
    */
-  @Nullable Lease succeeded(Lease lease, boolean keepLease);
+  @Nullable Lease succeeded(Lease lease, @Nullable Duration leaseForNext);
 
   /**
    * Records that the lease's event failed: adds one to its attempts, keeps the error, and gives up

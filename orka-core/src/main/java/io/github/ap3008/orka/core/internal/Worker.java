@@ -39,8 +39,7 @@ public final class Worker {
 
   /**
    * Claims one due key and runs its held events, oldest first, until one fails, none is left, the
-   * lease is lost, or 100 have run. The lease is renewed for the whole round, because many short
-   * runs can outlast it too.
+   * lease is lost, or 100 have run. The lease is renewed until then.
    *
    * <p>Anything the handler throws counts as a failure, except {@link OutOfMemoryError}, which is
    * passed on. If the store fails while a success is recorded, this tries again every second.
@@ -60,7 +59,7 @@ public final class Worker {
     try {
       Lease lease = claimed;
       for (int events = 1; lease != null; events++) {
-        lease = run(lease, events < EVENTS_PER_ROUND);
+        lease = run(lease, events < EVENTS_PER_ROUND ? LEASE : null);
       }
     } finally {
       stopRenewing.run();
@@ -81,7 +80,8 @@ public final class Worker {
   }
 
   /** Returns the lease with the key's next event, or null if this round is over. */
-  private @Nullable Lease run(Lease lease, boolean keepLease) throws InterruptedException {
+  private @Nullable Lease run(Lease lease, @Nullable Duration leaseForNext)
+      throws InterruptedException {
     var error = PartitionOwner.errorOf(() -> handler.handle(lease.partition(), lease.event()));
     if (error != null) {
       store.failed(lease, error, RETRY_AFTER);
@@ -89,7 +89,7 @@ public final class Worker {
     }
     while (true) {
       try {
-        return store.succeeded(lease, keepLease);
+        return store.succeeded(lease, leaseForNext);
       } catch (RuntimeException storeFailed) {
         timing.sleep(RECORD_AGAIN_AFTER);
       }

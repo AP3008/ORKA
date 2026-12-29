@@ -135,7 +135,9 @@ class WorkerTest {
           store.before = WorkerTest::breakDown;
           assertKeptFor(25);
           store.before = () -> {};
+          store.after = WorkerTest::breakDown;
           assertKeptFor(40);
+          store.after = () -> {};
         });
 
     assertTrue(worker.round());
@@ -154,7 +156,7 @@ class WorkerTest {
     var withoutTokenCheck =
         new InterceptedStore(memory) {
           @Override
-          public Lease succeeded(Lease lease, boolean keepLease) {
+          public Lease succeeded(Lease lease, Duration leaseForNext) {
             memory.finish(lease.partition(), lease.event().position());
             return null;
           }
@@ -185,9 +187,10 @@ class WorkerTest {
   }
 
   @Test
-  void g5SuccessIsRecordedAsSoonAsTheStoreIsBack() throws Exception {
+  void g2NextEventNeverStartsUnderAnExpiredLease() throws Exception {
     holdSam(2);
-    var back = timing.instant().plusSeconds(100);
+    var back = timing.instant().plusSeconds(101);
+    during.put(1L, () -> assertKeptFor(5));
     during.put(0L, () -> store.before = () -> failUntil(back));
 
     assertTrue(worker.round());
@@ -232,6 +235,36 @@ class WorkerTest {
     assertTrue(worker.round());
     assertEquals(List.of(0L, 0L, 0L, 1L), runs());
     assertEquals(CLEAN, check());
+  }
+
+  @Test
+  void g1FailureWhoseAnswerWasLostIsCountedOnce() throws Exception {
+    failures.put(0L, 2);
+    arrive("sam", "sam");
+    timing.advance(SECOND);
+    during.put(0L, () -> store.after = this::loseOneAnswer);
+
+    assertThrows(IllegalStateException.class, worker::round);
+
+    assertEquals(2, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+    timing.advance(SECOND);
+    assertTrue(worker.round());
+    assertEquals(List.of(0L, 0L, 0L, 1L), runs());
+    assertEquals(CLEAN, check());
+  }
+
+  @Test
+  void g4ClaimWhoseAnswerWasLostOnlyDelaysTheKey() throws Exception {
+    holdSam(1);
+    store.after = this::loseOneAnswer;
+
+    assertThrows(IllegalStateException.class, worker::round);
+
+    timing.advance(Duration.ofSeconds(29));
+    assertFalse(worker.round());
+    timing.advance(SECOND);
+    assertTrue(worker.round());
+    assertEquals(List.of(0L, 0L), runs());
   }
 
   @Test

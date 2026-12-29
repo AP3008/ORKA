@@ -59,9 +59,9 @@ class InterceptedStore implements HoldStore, LeaseStore {
   }
 
   @Override
-  public Lease succeeded(Lease lease, boolean keepLease) {
+  public Lease succeeded(Lease lease, Duration leaseForNext) {
     before.run();
-    var next = store.succeeded(lease, keepLease);
+    var next = store.succeeded(lease, leaseForNext);
     after.run();
     return next;
   }
