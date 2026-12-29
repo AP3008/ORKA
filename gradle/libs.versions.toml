@@ -3,6 +3,7 @@ archunit = "1.5.1"
 error-prone = "2.54.0"
 error-prone-plugin = "5.2.0"
 jspecify = "1.0.1"
+maven-publish = "0.37.0"
 nullaway = "0.14.4"
 spotless = "8.12.0"
 spring-boot = "4.2.1"
@@ -27,4 +28,5 @@ testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgr
 
 [plugins]
 error-prone = { id = "net.ltgt.errorprone", version.ref = "error-prone-plugin" }
+maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "maven-publish" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

@@ -1,10 +1,15 @@
 import com.diffplug.gradle.spotless.SpotlessExtension
+import com.vanniktech.maven.publish.JavaLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import com.vanniktech.maven.publish.SourcesJar
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 plugins {
     alias(libs.plugins.error.prone) apply false
+    alias(libs.plugins.maven.publish) apply false
     alias(libs.plugins.spotless) apply false
 }
 
@@ -59,6 +64,70 @@ configure(subprojects.filter { it.name.startsWith("orka-") }) {
             check("RequireExplicitNullMarking", severity)
             option("NullAway:OnlyNullMarked", "true")
         }
+    }
+}
+
+mapOf(
+    "orka-core" to "Holds a failed Kafka event and the later events with its key, and retries them in order.",
+    "orka-store-postgres" to "Keeps ORKA's held events in PostgreSQL.",
+    "orka-spring-boot-starter" to "Spring Boot starter that adds ORKA to an application's Spring Kafka listeners.",
+).forEach { (module, summary) ->
+    project(":$module") {
+        apply(plugin = "com.vanniktech.maven.publish")
+
+        configure<JavaPluginExtension> {
+            withJavadocJar()
+        }
+
+        tasks.named<Javadoc>("javadoc") {
+            isFailOnError = source.any { it.readText().contains("\npublic ") }
+        }
+
+        configure<MavenPublishBaseExtension> {
+            configure(JavaLibrary(JavadocJar.None(), SourcesJar.Sources()))
+            publishToMavenCentral(automaticRelease = false)
+            signAllPublications()
+            pom {
+                name = module
+                description = summary
+                url = "https://github.com/AP3008/ORKA"
+                licenses {
+                    license {
+                        name = "Apache-2.0"
+                        url = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+                    }
+                }
+                developers {
+                    developer {
+                        id = "AP3008"
+                        name = "AP3008"
+                        url = "https://github.com/AP3008"
+                    }
+                }
+                scm {
+                    url = "https://github.com/AP3008/ORKA"
+                    connection = "scm:git:https://github.com/AP3008/ORKA.git"
+                    developerConnection = "scm:git:ssh://git@github.com/AP3008/ORKA.git"
+                }
+            }
+        }
+
+        configure<PublishingExtension> {
+            publications.withType<MavenPublication>().configureEach {
+                versionMapping {
+                    allVariants {
+                        fromResolutionResult()
+                    }
+                }
+            }
+        }
+    }
+}
+
+project(":orka-spring-boot-starter") {
+    tasks.named<Test>("test") {
+        inputs.files(rootProject.subprojects.map { it.tasks.withType<GenerateMavenPom>() })
+        inputs.files(rootProject.subprojects.map { it.tasks.withType<GenerateModuleMetadata>() })
     }
 }
 
