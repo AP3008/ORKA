@@ -3,42 +3,45 @@ package io.github.ap3008.orka.spring.internal;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.RETURNS_SMART_NULLS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.util.List;
-import java.util.stream.Stream;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.kafka.KafkaException;
-import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.MessageListenerContainer;
+import org.springframework.kafka.support.serializer.DeserializationException;
+import org.springframework.messaging.converter.MessageConversionException;
 
 class FallbackErrorHandlerTest {
 
-  static Stream<Class<? extends Throwable>> typesThatSpringNeverRetries() {
-    return DefaultErrorHandler.defaultFatalExceptionsList().stream();
+  static List<Exception> failures() {
+    return List.of(
+        new IllegalStateException(),
+        new ClassCastException(),
+        new NoSuchMethodException(),
+        new MessageConversionException("unreadable"),
+        new DeserializationException("unreadable", new byte[0], false, null));
   }
 
   /**
-   * G1: Spring's own handler skips an event after 10 failures, or at once for these types. The
-   * container isn't running, so each wait ends early.
+   * G1: Spring's own handler skips an event after 10 failures, and at once for all of these but the
+   * first. The container isn't running, so each wait ends early.
    */
   @ParameterizedTest
-  @MethodSource("typesThatSpringNeverRetries")
-  void neverSkipsAnEvent(Class<? extends Throwable> type) {
+  @MethodSource("failures")
+  void neverSkipsAnEvent(Exception cause) {
     var handler = new FallbackErrorHandler();
     Consumer<?, ?> consumer = mock();
     var failed = new ConsumerRecord<>("payments", 0, 5, "sam", "deposit");
     var next = new ConsumerRecord<>("payments", 0, 6, "priya", "deposit");
-    var failure =
-        new ListenerExecutionFailedException("Listener failed", mock(type, RETURNS_SMART_NULLS));
+    var failure = new ListenerExecutionFailedException("Listener failed", cause);
 
     for (int attempt = 0; attempt < 12; attempt++) {
       assertThrows(
