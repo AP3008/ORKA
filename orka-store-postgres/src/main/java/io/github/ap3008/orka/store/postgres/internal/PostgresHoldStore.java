@@ -3,6 +3,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import java.sql.Connection;
@@ -10,6 +11,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,11 +30,16 @@ import org.jspecify.annotations.Nullable;
  * (ADR 0008). Each transaction runs on a connection of its own from the {@link DataSource}, which
  * must never hand out one that is bound to the caller's transaction.
  */
-public final class PostgresHoldStore implements HoldStore, LeaseStore {
+public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorStore {
 
   private static final String THIS_PARTITION =
       " where group_id = ? and topic = ? and partition = ?";
   private static final String THIS_KEY = THIS_PARTITION + " and key_hash = ?";
+
+  /** The held events of the key in the row {@code held}. */
+  private static final String OF_HELD =
+      " where group_id = held.group_id and topic = held.topic and partition = held.partition"
+          + " and key_hash = held.key_hash and state = 'HELD'";
 
   /** Counts from when it runs, not from the transaction's start, which may be a lock wait ago. */
   private static final String FROM_NOW = "clock_timestamp() + ? * interval '1 microsecond'";
@@ -345,6 +353,50 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
                 row.getInt(6)),
         partition,
         keyHash);
+  }
+
+  @Override
+  public List<HeldKey> list(
+      String group, String topic, boolean onlyNeedsAttention, @Nullable HeldKey after, int limit) {
+    var from = after == null ? new GroupPartition(group, topic, -1) : after.partition();
+    return inTransaction(transaction ->
+        transaction.query(
+            "select held.partition, held.key_hash, held.record_key, held.state,"
+                + " (select count(*) from orka.held_event"
+                + OF_HELD
+                + "), oldest.record_offset, oldest.held_at, oldest.attempts, held.next_attempt_at,"
+                + " oldest.last_error, coalesce(held.lease_until > now(), false)"
+                + " from orka.held_key held cross join lateral"
+                + " (select record_offset, held_at, attempts, last_error from orka.held_event"
+                + OF_HELD
+                + " order by record_offset limit 1) oldest"
+                + " where held.group_id = ? and held.topic = ?"
+                + " and (held.partition, held.key_hash) > (?, ?)"
+                + " and (held.state = 'NEEDS_ATTENTION' or not ?)"
+                + " order by held.partition, held.key_hash limit ?",
+            row -> {
+              var state = State.valueOf(row.getString(4));
+              return new HeldKey(
+                  new GroupPartition(group, topic, row.getInt(1)),
+                  row.getBytes(2),
+                  row.getBytes(3),
+                  state,
+                  row.getLong(5),
+                  row.getLong(6),
+                  instant(row, 7),
+                  row.getInt(8),
+                  state == State.NEEDS_ATTENTION ? null : instant(row, 9),
+                  row.getString(10),
+                  row.getBoolean(11));
+            },
+            from,
+            after == null ? new byte[0] : after.keyHash(),
+            onlyNeedsAttention,
+            limit));
+  }
+
+  private static Instant instant(ResultSet row, int column) throws SQLException {
+    return row.getObject(column, OffsetDateTime.class).toInstant();
   }
 
   private static long micros(Duration duration) {

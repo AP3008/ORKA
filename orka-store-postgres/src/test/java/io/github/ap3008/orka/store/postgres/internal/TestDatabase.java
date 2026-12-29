@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 import javax.sql.DataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -91,7 +92,8 @@ final class TestDatabase {
                 row.getBytes("key_hash"),
                 event,
                 row.getInt("attempts"),
-                row.getString("last_error")));
+                row.getString("last_error"),
+                row.getObject("held_at", OffsetDateTime.class).toInstant()));
       }
     }
   }
