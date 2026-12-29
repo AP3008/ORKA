@@ -1,0 +1,246 @@
+package io.github.ap3008.orka.core.testing;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.ap3008.orka.core.internal.GroupPartition;
+import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.PartitionLostException;
+import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RawEvent.Header;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+/**
+ * What a partition's owner needs from every {@link HoldStore}. Extend it and supply the store,
+ * which must be empty for each test, and the hooks that see or do what the owner's half of the
+ * interface can't.
+ */
+public abstract class HoldStoreOwnerContract {
+
+  private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 0);
+  private static final byte[] SAM = {1, 1};
+  private static final byte[] PRIYA = {2, 2};
+  private static final String ERROR = "java.io.IOException: down";
+  private static final Duration RETRY = Duration.ofSeconds(1);
+
+  protected abstract HoldStore store();
+
+  /** Records a held event as handled and, if it was the key's last one, lifts the hold. */
+  protected abstract void finish(GroupPartition partition, long position);
+
+  /** The held event at a position, or empty if there is none or it is no longer held. */
+  protected abstract Optional<HeldEvent> heldEvent(GroupPartition partition, long position);
+
+  /**
+   * The time between creating a hold and its first retry, by the store's clock. It is compared
+   * exactly, so read both times as one transaction wrote them.
+   */
+  protected abstract Duration firstRetry(GroupPartition partition, byte[] keyHash);
+
+  @Test
+  void g5EachTakeoverRaisesTheEpochOfItsPartition() {
+    var first = store().takeOver(PARTITION, 0);
+    var second = store().takeOver(PARTITION, 0);
+
+    assertTrue(second.epoch() > first.epoch());
+    assertHolds(first);
+    assertEquals(Set.of(), first.storedPositions());
+  }
+
+  @Test
+  void g1EventsAreStoredUnchanged() {
+    var headers =
+        List.of(
+            new Header("b", new byte[] {1}), new Header("a", null), new Header("b", new byte[0]));
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+
+    store().hold(PARTITION, epoch, SAM, full(5, headers), ERROR, RETRY);
+    store().append(PARTITION, epoch, SAM, full(6, headers));
+    store().hold(PARTITION, epoch, PRIYA, new RawEvent(7, 0, null, null, List.of()), ERROR, RETRY);
+
+    for (long position : new long[] {5, 6}) {
+      var held = heldEvent(PARTITION, position).orElseThrow();
+      assertArrayEquals(SAM, held.keyHash());
+      assertEquals(position, held.event().position());
+      assertEquals(1234, held.event().timestamp());
+      assertArrayEquals(new byte[] {0, -1}, held.event().key());
+      assertArrayEquals(new byte[] {7}, held.event().value());
+      assertEquals(
+          List.of("b[1]", "anull", "b[]"),
+          held.event().headers().stream()
+              .map(header -> header.name() + Arrays.toString(header.value()))
+              .toList());
+    }
+    var empty = heldEvent(PARTITION, 7).orElseThrow().event();
+    assertArrayEquals(null, empty.key());
+    assertArrayEquals(null, empty.value());
+  }
+
+  @Test
+  void g4LaterEventIsStoredBehindTheHold() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+
+    assertTrue(store().append(PARTITION, epoch, SAM, event(2)));
+
+    assertEquals(1, heldEvent(PARTITION, 1).orElseThrow().attempts());
+    assertEquals(0, heldEvent(PARTITION, 2).orElseThrow().attempts());
+    assertEquals(ERROR, heldEvent(PARTITION, 1).orElseThrow().error());
+    assertEquals(null, heldEvent(PARTITION, 2).orElseThrow().error());
+    assertEquals(RETRY, firstRetry(PARTITION, SAM));
+  }
+
+  @Test
+  void g4NothingIsAppendedWithoutAHold() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+
+    assertFalse(store().append(PARTITION, epoch, PRIYA, event(2)));
+    finish(PARTITION, 1);
+    assertFalse(store().append(PARTITION, epoch, SAM, event(3)));
+
+    assertStored(1L);
+  }
+
+  @Test
+  void g1AnotherFailureJoinsTheExistingHold() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    store().hold(PARTITION, epoch, SAM, event(2), ERROR, Duration.ofSeconds(9));
+    store().hold(PARTITION, epoch, PRIYA, event(3), ERROR, Duration.ofSeconds(9));
+
+    assertEquals(1, heldEvent(PARTITION, 2).orElseThrow().attempts());
+    assertEquals(RETRY, firstRetry(PARTITION, SAM));
+    assertEquals(Duration.ofSeconds(9), firstRetry(PARTITION, PRIYA));
+  }
+
+  @Test
+  void g5StoringAnEventAgainChangesNothing() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+
+    store().hold(PARTITION, epoch, SAM, event(1), "other", Duration.ofSeconds(9));
+    assertTrue(store().append(PARTITION, epoch, SAM, event(1)));
+
+    assertEquals(1, heldEvent(PARTITION, 1).orElseThrow().attempts());
+    assertEquals(ERROR, heldEvent(PARTITION, 1).orElseThrow().error());
+    assertEquals(RETRY, firstRetry(PARTITION, SAM));
+  }
+
+  @Test
+  void g4FinishedEventNeverCreatesAHold() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    finish(PARTITION, 1);
+
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    assertTrue(store().append(PARTITION, epoch, SAM, event(1)));
+
+    assertHolds(store().takeOver(PARTITION, 0));
+    assertEquals(Optional.empty(), heldEvent(PARTITION, 1));
+  }
+
+  @Test
+  void g5OldEpochStoresNothing() {
+    long old = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, old, SAM, event(1), ERROR, RETRY);
+    store().takeOver(PARTITION, 0);
+
+    assertLost(() -> store().append(PARTITION, old, SAM, event(1)));
+    assertLost(() -> store().append(PARTITION, old, SAM, event(2)));
+    assertLost(() -> store().append(PARTITION, old, PRIYA, event(2)));
+    assertLost(() -> store().hold(PARTITION, old, SAM, event(1), ERROR, RETRY));
+    assertLost(() -> store().hold(PARTITION, old, PRIYA, event(2), ERROR, RETRY));
+
+    assertHolds(store().takeOver(PARTITION, 0), SAM);
+    assertStored(1L);
+  }
+
+  @Test
+  void g5TakeoverLoadsEveryHoldAndThePositionsFromTheProgress() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    store().hold(PARTITION, epoch, PRIYA, event(2), ERROR, RETRY);
+    store().append(PARTITION, epoch, SAM, event(3));
+    finish(PARTITION, 2);
+
+    var takeover = store().takeOver(PARTITION, 2);
+
+    assertHolds(takeover, SAM);
+    assertEquals(Set.of(2L, 3L), takeover.storedPositions());
+  }
+
+  @Test
+  void g1StoringDeletesOnlyFinishedEventsBeforeIt() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    for (long position : new long[] {1, 2, 3, 6}) {
+      store().hold(PARTITION, epoch, SAM, event(position), ERROR, RETRY);
+    }
+    finish(PARTITION, 1);
+    finish(PARTITION, 6);
+
+    store().append(PARTITION, epoch, SAM, event(4));
+    assertStored(2L, 3L, 4L, 6L);
+
+    finish(PARTITION, 2);
+    long next = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, next, PRIYA, event(5), ERROR, RETRY);
+    assertStored(3L, 4L, 5L, 6L);
+  }
+
+  @Test
+  void g1HoldsAreFiledUnderGroupTopicAndPartition() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    store().hold(PARTITION, epoch, SAM, event(2), ERROR, RETRY);
+    finish(PARTITION, 1);
+
+    for (var other :
+        List.of(
+            new GroupPartition("other", "transfers", 0),
+            new GroupPartition("payments", "other", 0),
+            new GroupPartition("payments", "transfers", 1))) {
+      var takeover = store().takeOver(other, 0);
+      assertHolds(takeover);
+      assertEquals(Set.of(), takeover.storedPositions());
+      assertFalse(store().append(other, takeover.epoch(), SAM, event(2)));
+      store().hold(other, takeover.epoch(), SAM, event(2), ERROR, RETRY);
+      assertTrue(heldEvent(other, 2).isPresent());
+    }
+    assertTrue(store().append(PARTITION, epoch, SAM, event(2)));
+    assertStored(1L, 2L);
+  }
+
+  private static void assertLost(Executable call) {
+    assertThrows(PartitionLostException.class, call);
+  }
+
+  private void assertStored(Long... positions) {
+    assertEquals(Set.of(positions), store().takeOver(PARTITION, 0).storedPositions());
+  }
+
+  private static void assertHolds(HoldStore.Takeover takeover, byte[]... keyHashes) {
+    var hex = HexFormat.of();
+    assertEquals(
+        Arrays.stream(keyHashes).map(hex::formatHex).sorted().toList(),
+        takeover.heldKeys().stream().map(hex::formatHex).sorted().toList());
+  }
+
+  private static RawEvent full(long position, List<Header> headers) {
+    return new RawEvent(position, 1234, new byte[] {0, -1}, new byte[] {7}, headers);
+  }
+
+  private static RawEvent event(long position) {
+    return new RawEvent(position, 0, new byte[] {9}, new byte[] {9}, List.of());
+  }
+}
