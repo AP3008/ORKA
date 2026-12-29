@@ -100,7 +100,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
       byte[] keyHash,
       RawEvent event,
       String error,
-      Duration firstRetry) {
+      @Nullable Duration firstRetry) {
     inTransaction(transaction -> {
       lockClaim(transaction, partition, epoch);
       boolean onHold = lockHold(transaction, partition, keyHash);
@@ -111,11 +111,12 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
         transaction.update(
             "insert into orka.held_key"
                 + " (group_id, topic, partition, key_hash, record_key, state, next_attempt_at)"
-                + " values (?, ?, ?, ?, ?, 'WAITING', now() + ? * interval '1 microsecond')",
+                + " values (?, ?, ?, ?, ?, ?, now() + ? * interval '1 microsecond')",
             partition,
             keyHash,
             event.key(),
-            micros(firstRetry));
+            firstRetry == null ? "NEEDS_ATTENTION" : "WAITING",
+            micros(firstRetry == null ? Duration.ZERO : firstRetry));
       }
       store(transaction, partition, keyHash, event, 1, error);
       return true;
@@ -219,7 +220,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
         key.partition(),
         key.hash());
     var oldest = oldestHeld(transaction, key.partition(), key.hash()).get(0);
-    return new Lease(key.partition(), key.hash(), token, oldest);
+    return new Lease(key.partition(), key.hash(), token, oldest.event(), oldest.attempts());
   }
 
   @Override
@@ -264,11 +265,12 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
       return null;
     }
     extend(transaction, lease, leaseForNext);
-    return new Lease(partition, lease.keyHash(), lease.token(), oldest.get(0));
+    var next = oldest.get(0);
+    return new Lease(partition, lease.keyHash(), lease.token(), next.event(), next.attempts());
   }
 
   @Override
-  public void failed(Lease lease, String error, Duration delay) {
+  public void failed(Lease lease, String error, @Nullable Duration delay) {
     inTransaction(transaction -> {
       boolean current = lockLease(transaction, lease);
       if (current) {
@@ -279,7 +281,16 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
             error,
             lease.partition(),
             lease.event().position());
-        giveUp(transaction, lease, delay);
+        if (delay == null) {
+          transaction.update(
+              "update orka.held_key set lease_token = null, lease_until = null,"
+                  + " state = 'NEEDS_ATTENTION'"
+                  + THIS_KEY,
+              lease.partition(),
+              lease.keyHash());
+        } else {
+          giveUp(transaction, lease, delay);
+        }
       }
       return current;
     });
@@ -314,20 +325,24 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore {
         lease.keyHash());
   }
 
-  private static List<RawEvent> oldestHeld(
+  private record Oldest(RawEvent event, int attempts) {}
+
+  private static List<Oldest> oldestHeld(
       Transaction transaction, GroupPartition partition, byte[] keyHash) throws SQLException {
     return transaction.query(
-        "select record_offset, record_timestamp, record_key, record_value, record_headers"
+        "select record_offset, record_timestamp, record_key, record_value, record_headers, attempts"
             + " from orka.held_event"
             + THIS_KEY
             + " and state = 'HELD' order by record_offset limit 1",
         row ->
-            new RawEvent(
-                row.getLong(1),
-                row.getLong(2),
-                row.getBytes(3),
-                row.getBytes(4),
-                HeaderBytes.read(row.getBytes(5))),
+            new Oldest(
+                new RawEvent(
+                    row.getLong(1),
+                    row.getLong(2),
+                    row.getBytes(3),
+                    row.getBytes(4),
+                    HeaderBytes.read(row.getBytes(5))),
+                row.getInt(6)),
         partition,
         keyHash);
   }

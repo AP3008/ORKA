@@ -47,6 +47,11 @@ final class InMemoryRandomRunStore implements RandomRunStore {
   }
 
   @Override
+  public Set<ByteBuffer> holdsThatNeedAttention() {
+    return memory.holdsThatNeedAttention(PARTITION);
+  }
+
+  @Override
   public List<HeldEvent> heldEvents() {
     return memory.heldEvents(PARTITION);
   }

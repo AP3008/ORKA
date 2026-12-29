@@ -20,6 +20,9 @@ public interface RandomRunStore {
   /** The hashes of all keys on hold. */
   Set<ByteBuffer> holds();
 
+  /** Those of the holds that no worker will retry. */
+  Set<ByteBuffer> holdsThatNeedAttention();
+
   List<HeldEvent> heldEvents();
 
   /** Whether a transaction can commit after its caller gave up on it. */

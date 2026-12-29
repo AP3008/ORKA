@@ -11,6 +11,8 @@ import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.PartitionOwner;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
+import io.github.ap3008.orka.core.internal.SeededRetrySettings;
 import io.github.ap3008.orka.core.internal.Timing;
 import io.github.ap3008.orka.core.internal.Worker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
@@ -71,6 +73,7 @@ public final class RandomRun {
     PROGRESS_REFUSED,
     PARTITION_LOST,
     HOLD_LIFTED,
+    NEEDS_ATTENTION,
     REPEATED,
     OWNER_RUN_LEFT_OUT,
     WORKER_RUN_LEFT_OUT
@@ -107,6 +110,7 @@ public final class RandomRun {
   }
 
   private static final double HANDLER_FAILS = 0.45;
+  private static final double FEW_ATTEMPTS = 0.25;
   private static final double CRASHES = 0.01;
   private static final double TAKEN_OVER = 0.01;
   private static final double LEASES_EXPIRE = 0.01;
@@ -181,6 +185,7 @@ public final class RandomRun {
   private final long seed;
   private final SplittableRandom random;
   private final RandomRunStore store;
+  private final RetrySettings settings;
   private final GroupPartition partition;
   private final HoldStore holdStore = new UnreliableHoldStore();
   private final LeaseStore leaseStore = new UnreliableLeaseStore();
@@ -219,6 +224,12 @@ public final class RandomRun {
     this.seed = seed;
     this.random = new SplittableRandom(seed);
     this.store = store.apply(this);
+    this.settings =
+        SeededRetrySettings.of(
+            Duration.ofSeconds(1),
+            Duration.ofSeconds(4),
+            chance(FEW_ATTEMPTS) ? 3 : 100,
+            () -> random.nextDouble(-1, 1));
     this.partition = this.store.partition();
   }
 
@@ -268,7 +279,9 @@ public final class RandomRun {
 
   /** The store is only asked now and then, because that is slow on PostgreSQL. */
   private boolean isFinished(int step) {
-    return step % 20 == 0 && current.waitsForEvents && store.holds().isEmpty();
+    return step % 20 == 0
+        && current.waitsForEvents
+        && store.holds().equals(store.holdsThatNeedAttention());
   }
 
   private Result result() {
@@ -434,7 +447,7 @@ public final class RandomRun {
         long from = progress;
         var owner =
             PartitionOwner.takeOver(
-                holdStore, partition, from, position -> saveProgress(instance, position));
+                holdStore, partition, from, position -> saveProgress(instance, position), settings);
         deliver(instance, owner, from);
         return;
       } catch (FallbackException storeFailed) {
@@ -497,7 +510,8 @@ public final class RandomRun {
               var lease = actor.lease;
               handle(event, () -> !lease.token().equals(leases.get(key(lease))));
             },
-            new SimulatedTiming(actor));
+            new SimulatedTiming(actor),
+            settings);
     while (true) {
       boolean foundWork = false;
       try {
@@ -732,7 +746,11 @@ public final class RandomRun {
             store.leaseStore().failed(lease, error, delay);
             return true;
           },
-          recorded -> leases.remove(key(lease), lease.token()));
+          recorded -> {
+            if (leases.remove(key(lease), lease.token()) && delay == null) {
+              note(Happening.NEEDS_ATTENTION, "has used up its attempts");
+            }
+          });
     }
   }
 }

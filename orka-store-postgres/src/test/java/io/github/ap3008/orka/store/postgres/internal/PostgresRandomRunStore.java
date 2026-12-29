@@ -70,10 +70,17 @@ final class PostgresRandomRunStore implements RandomRunStore {
 
   @Override
   public Set<ByteBuffer> holds() {
-    return Set.copyOf(
-        query(
-            "select key_hash from orka.held_key where group_id = ?",
-            row -> ByteBuffer.wrap(row.getBytes(1))));
+    return keys("select key_hash from orka.held_key where group_id = ?");
+  }
+
+  @Override
+  public Set<ByteBuffer> holdsThatNeedAttention() {
+    return keys(
+        "select key_hash from orka.held_key where group_id = ? and state = 'NEEDS_ATTENTION'");
+  }
+
+  private Set<ByteBuffer> keys(String sql) {
+    return Set.copyOf(query(sql, row -> ByteBuffer.wrap(row.getBytes(1))));
   }
 
   @Override
