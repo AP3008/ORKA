@@ -175,7 +175,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   }
 
   @Override
-  public List<HeldKey> list(
+  public synchronized List<HeldKey> list(
       String group, String topic, boolean onlyNeedsAttention, HeldKey after, int limit) {
     var now = clock.instant();
     return holdsOf(group, topic)

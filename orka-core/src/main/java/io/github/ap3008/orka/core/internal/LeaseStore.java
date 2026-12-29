@@ -12,7 +12,7 @@ import org.jspecify.annotations.Nullable;
  * transaction took effect. Repeating a call that did take effect is harmless.
  *
  * <p>A lease is lost once its token is no longer the key's current one. An expired lease is not
- * lost until another worker claims the key.
+ * lost until another worker claims the key or an operator retries it.
  */
 public interface LeaseStore {
 
@@ -21,7 +21,8 @@ public interface LeaseStore {
    *
    * @param token random, and new for each claim
    * @param event the key's oldest held event, which is the one with the lowest position
-   * @param attempts how many times that event has failed so far
+   * @param attempts how many times that event has failed, counted from the operator's last retry if
+   *     there was one
    */
   @SuppressWarnings("ArrayRecordComponent")
   record Lease(

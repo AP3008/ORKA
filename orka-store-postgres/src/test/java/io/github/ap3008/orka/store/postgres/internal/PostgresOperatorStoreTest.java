@@ -64,7 +64,7 @@ class PostgresOperatorStoreTest extends OperatorStoreContract {
       }
     }
 
-    assertTrue(plan.toString().contains("using held_event_held"), plan::toString);
+    assertEquals(3, plan.toString().split("using held_event_held", -1).length, plan::toString);
     assertTrue(plan.toString().contains("using held_key_pkey"), plan::toString);
     assertFalse(plan.toString().contains("Seq Scan"), plan::toString);
   }

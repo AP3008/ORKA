@@ -26,9 +26,9 @@ import org.jspecify.annotations.Nullable;
  * Keeps holds in PostgreSQL, in the tables of {@link PostgresSchema}.
  *
  * <p>Every transaction locks rows in the order {@code partition_claim}, {@code held_key}, {@code
- * held_event}, because any other order can deadlock. A worker's and an operator's transactions
- * leave out the first (ADR 0008). Each transaction runs on a connection of its own from the {@link
- * DataSource}, which must never hand out one that is bound to the caller's transaction.
+ * held_event}, because any other order can deadlock. A worker's transactions leave out the first
+ * (ADR 0008), and so do an operator's. Each transaction runs on a connection of its own from the
+ * {@link DataSource}, which must never hand out one that is bound to the caller's transaction.
  */
 public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorStore {
 
