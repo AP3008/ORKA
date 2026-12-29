@@ -49,6 +49,7 @@ class StoreConnectionTest {
     connection = database.getConnection();
     try (var statement = connection.createStatement()) {
       statement.execute("set statement_timeout = '77s'");
+      statement.execute("set idle_in_transaction_session_timeout = '88s'");
       statement.execute("set default_transaction_isolation = 'repeatable read'");
     }
     pool.pooled = connection;
@@ -161,10 +162,12 @@ class StoreConnectionTest {
         var settings =
             statement.executeQuery(
                 "select current_setting('statement_timeout'),"
+                    + " current_setting('idle_in_transaction_session_timeout'),"
                     + " current_setting('transaction_isolation')")) {
       settings.next();
       assertEquals("77s", settings.getString(1));
-      assertEquals("repeatable read", settings.getString(2));
+      assertEquals("88s", settings.getString(2));
+      assertEquals("repeatable read", settings.getString(3));
     }
     if (!autoCommit) {
       connection.rollback();
