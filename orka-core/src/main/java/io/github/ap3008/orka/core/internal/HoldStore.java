@@ -1,0 +1,67 @@
+package io.github.ap3008.orka.core.internal;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Keeps holds and held events. Each method is one transaction of its own: it does all of its work
+ * or none. All times come from the store's own clock. Every method must be safe to call from
+ * several threads.
+ *
+ * <p>A method that stores something first checks the epoch, in the same transaction, and throws
+ * {@link PartitionLostException} if a newer owner has taken over. Any other exception means that
+ * the store failed, and that the caller can't know whether the transaction took effect.
+ *
+ * <p>Until the transaction of {@link #append} or {@link #hold} ends, nobody else can take over the
+ * partition or lift the key's hold (ADR 0008).
+ *
+ * <p>A call for a partition waits until every earlier call by the same owner has taken effect or
+ * can no longer do so, or it fails. Otherwise a hold whose answer was lost could appear after the
+ * owner was told there is none.
+ */
+public interface HoldStore {
+
+  /**
+   * What a new owner needs to know.
+   *
+   * @param epoch identifies this owner; higher than any earlier owner's
+   * @param heldKeys the hashes of all keys on hold
+   * @param storedPositions the positions of all stored events at or after the saved progress,
+   *     whatever their state
+   */
+  record Takeover(long epoch, List<byte[]> heldKeys, Set<Long> storedPositions) {}
+
+  /** Makes the caller the partition's owner. Raises the epoch before it reads anything. */
+  Takeover takeOver(GroupPartition partition, long savedProgress);
+
+  /**
+   * Stores an event behind the others of its key, if the key is on hold.
+   *
+   * <p>The caller has saved progress up to this event, so storing it also deletes the partition's
+   * handled events before it.
+   *
+   * @return true if the event is stored, now or by an earlier call, whatever its state; false if it
+   *     isn't and its key is not on hold, in which case nothing was stored
+   */
+  boolean append(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event);
+
+  /**
+   * Stores an event whose first attempt failed, and puts its key on hold if it isn't yet. A new
+   * hold is due after {@code firstRetry}. If the event is already stored, whatever its state,
+   * nothing changes: a hold with no held event behind it could never be lifted.
+   *
+   * <p>The caller has saved progress up to this event, so storing it also deletes the partition's
+   * handled events before it.
+   *
+   * @param error the class and message of what the handler threw; may contain customer data, so
+   *     never log it
+   */
+  void hold(
+      GroupPartition partition,
+      long epoch,
+      byte[] keyHash,
+      RawEvent event,
+      String error,
+      Duration firstRetry);
+}
