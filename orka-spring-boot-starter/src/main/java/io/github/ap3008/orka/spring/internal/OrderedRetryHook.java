@@ -32,6 +32,7 @@ final class OrderedRetryHook
 
   private final ObjectProvider<KafkaListenerEndpointRegistry> registries;
   private final ObjectProvider<RetryTopicConfiguration> retryTopics;
+  private final ObjectProvider<OrkaDatabase> database;
   private final Set<Class<?>> checkedClasses = ConcurrentHashMap.newKeySet();
   private final CopyOnWriteArrayList<Method> methods = new CopyOnWriteArrayList<>();
   private final Set<Method> unhooked = ConcurrentHashMap.newKeySet();
@@ -39,9 +40,11 @@ final class OrderedRetryHook
 
   OrderedRetryHook(
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
-      ObjectProvider<RetryTopicConfiguration> retryTopics) {
+      ObjectProvider<RetryTopicConfiguration> retryTopics,
+      ObjectProvider<OrkaDatabase> database) {
     this.registries = registries;
     this.retryTopics = retryTopics;
+    this.database = database;
   }
 
   /** Right before Spring Kafka, which may start the listeners of a lazy bean at once. */
@@ -96,7 +99,10 @@ final class OrderedRetryHook
         "Remove it from @KafkaListener or from your AnnotationEnhancer, because ORKA needs that hook.");
   }
 
-  /** Called by Spring once per listener, before its container exists. */
+  /**
+   * Called by Spring once per listener, before its container exists. Spring calls the result before
+   * the container can start, so ORKA's tables exist by then.
+   */
   public ContainerPostProcessor<Object, Object, AbstractMessageListenerContainer<Object, Object>>
       connect(int index) {
     var method = methods.get(index);
@@ -106,6 +112,7 @@ final class OrderedRetryHook
     return container -> {
       unconnected.remove(listener);
       UnsupportedSettings.checkContainer(method, container, registries, retryTopics);
+      database.getObject().store();
       OrderedRetryListener.wrap(container, UnsupportedSettings.name(method));
     };
   }

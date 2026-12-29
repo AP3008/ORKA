@@ -1,11 +1,13 @@
 package io.github.ap3008.orka.spring.internal;
 
 import io.github.ap3008.orka.spring.OrderedRetry;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.kafka.annotation.KafkaListenerAnnotationBeanPostProcessor;
@@ -17,6 +19,7 @@ import org.springframework.kafka.retrytopic.RetryTopicConfiguration;
     afterName = "org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration")
 @ConditionalOnClass(KafkaListenerAnnotationBeanPostProcessor.class)
 @ConditionalOnBean(KafkaListenerAnnotationBeanPostProcessor.class)
+@EnableConfigurationProperties(OrkaProperties.class)
 class OrkaAutoConfiguration {
 
   /** Spring needs this bean early; the role keeps it from warning about that. */
@@ -24,8 +27,14 @@ class OrkaAutoConfiguration {
   @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
   static OrderedRetryHook orkaOrderedRetryHook(
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
-      ObjectProvider<RetryTopicConfiguration> retryTopics) {
-    return new OrderedRetryHook(registries, retryTopics);
+      ObjectProvider<RetryTopicConfiguration> retryTopics,
+      ObjectProvider<OrkaDatabase> database) {
+    return new OrderedRetryHook(registries, retryTopics, database);
+  }
+
+  @Bean
+  static OrkaDatabase orkaInternalDatabase(ListableBeanFactory beans, OrkaProperties properties) {
+    return new OrkaDatabase(beans, properties.migrate());
   }
 
   @Bean

@@ -44,23 +44,27 @@ import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
 import org.springframework.kafka.support.serializer.SerializationUtils;
 import org.testcontainers.kafka.KafkaContainer;
+import org.testcontainers.lifecycle.Startables;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Proves ADR 0001: ORKA has every event as it arrived, and nobody else notices. */
 class RawBytesTest {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.4.0");
+  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
   private static final Header TYPE = header("__TypeId__", Payment.class.getName());
   private static final Header TRACE = header("trace", "abc");
 
   @BeforeAll
-  static void startKafka() {
-    KAFKA.start();
+  static void startContainers() {
+    Startables.deepStart(KAFKA, POSTGRES).join();
   }
 
   @AfterAll
-  static void stopKafka() {
+  static void stopContainers() {
     KAFKA.stop();
+    POSTGRES.stop();
   }
 
   @ParameterizedTest
@@ -112,6 +116,9 @@ class RawBytesTest {
     var common =
         Stream.of(
             "topic=" + topic,
+            "spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+            "spring.datasource.username=" + POSTGRES.getUsername(),
+            "spring.datasource.password=" + POSTGRES.getPassword(),
             "spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
             "spring.kafka.consumer.auto-offset-reset=earliest");
     var properties = Stream.concat(common, Stream.of(settings)).toArray(String[]::new);
