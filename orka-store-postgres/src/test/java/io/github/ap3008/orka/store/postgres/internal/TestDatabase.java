@@ -6,6 +6,7 @@ import io.github.ap3008.orka.core.testing.HeldEvent;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Optional;
 import javax.sql.DataSource;
@@ -76,23 +77,20 @@ final class TestDatabase {
                 partition,
                 position)) {
       try (var row = statement.executeQuery()) {
-        if (!row.next()) {
-          return Optional.empty();
-        }
-        var event =
-            new RawEvent(
-                position,
-                row.getLong("record_timestamp"),
-                row.getBytes("record_key"),
-                row.getBytes("record_value"),
-                HeaderBytes.read(row.getBytes("record_headers")));
-        return Optional.of(
-            new HeldEvent(
-                row.getBytes("key_hash"),
-                event,
-                row.getInt("attempts"),
-                row.getString("last_error")));
+        return row.next() ? Optional.of(heldEvent(row)) : Optional.empty();
       }
     }
+  }
+
+  static HeldEvent heldEvent(ResultSet row) throws SQLException {
+    var event =
+        new RawEvent(
+            row.getLong("record_offset"),
+            row.getLong("record_timestamp"),
+            row.getBytes("record_key"),
+            row.getBytes("record_value"),
+            HeaderBytes.read(row.getBytes("record_headers")));
+    return new HeldEvent(
+        row.getBytes("key_hash"), event, row.getInt("attempts"), row.getString("last_error"));
   }
 }

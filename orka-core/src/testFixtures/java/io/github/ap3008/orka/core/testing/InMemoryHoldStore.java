@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -187,6 +188,20 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore {
   /** How long after it was created a hold is first due. */
   public synchronized Duration firstRetry(GroupPartition id, byte[] keyHash) {
     return partition(id).holds.get(ByteBuffer.wrap(keyHash)).firstRetry;
+  }
+
+  /** The hashes of all keys on hold. */
+  public synchronized Set<ByteBuffer> holds(GroupPartition id) {
+    return Set.copyOf(partition(id).holds.keySet());
+  }
+
+  public synchronized List<HeldEvent> heldEvents(GroupPartition id) {
+    return partition(id).events.values().stream().flatMap(Optional::stream).toList();
+  }
+
+  /** Ends a key's hold even if held events are left. Only for a broken version of the lift. */
+  public synchronized void dropHold(GroupPartition id, byte[] keyHash) {
+    partition(id).holds.remove(ByteBuffer.wrap(keyHash));
   }
 
   /** The key's hold, or empty if the lease is lost. */

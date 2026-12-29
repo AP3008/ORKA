@@ -1,0 +1,102 @@
+package io.github.ap3008.orka.core.internal;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.ap3008.orka.core.testing.InMemoryHoldStore;
+import io.github.ap3008.orka.core.testing.RandomRun;
+import io.github.ap3008.orka.core.testing.RandomRun.Result;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.stream.LongStream;
+import org.junit.jupiter.api.Test;
+
+/** Shows that random runs catch a version without one of the safeguards in ADR 0008. */
+class RandomRunsSafeguardTest {
+
+  @Test
+  void g4LiftingWithoutTheLockStrandsAnEvent() {
+    assertCaught(
+        run -> new InMemoryRandomRunStore(run, memory -> new LiftWithoutLock(memory, run)),
+        result -> !result.stranded().isEmpty());
+  }
+
+  @Test
+  void g5AddingTheKeyOnlyAfterTheStoreAnsweredBreaksTheOrder() {
+    assertCaught(
+        run -> new InMemoryRandomRunStore(run, KeyAddedAfterTheAnswer::new),
+        result -> !result.report().violations().isEmpty());
+  }
+
+  private static void assertCaught(
+      Function<RandomRun, InMemoryRandomRunStore> store, Predicate<Result> isCaught) {
+    assertTrue(
+        LongStream.rangeClosed(1, 10_000)
+            .mapToObj(seed -> RandomRun.of(seed, store::apply))
+            .anyMatch(isCaught));
+  }
+
+  /** Looks for the key's next event in one step, and lifts the hold in another. */
+  private static final class LiftWithoutLock extends InterceptedStore {
+    private final InMemoryHoldStore memory;
+    private final RandomRun run;
+
+    LiftWithoutLock(InMemoryHoldStore memory, RandomRun run) {
+      super(memory);
+      this.memory = memory;
+      this.run = run;
+    }
+
+    @Override
+    public Lease succeeded(Lease lease, Duration leaseForNext) {
+      boolean lifts = countHeld(lease) == 1;
+      run.pause();
+      var next = super.succeeded(lease, leaseForNext);
+      if (next == null || !lifts) {
+        return next;
+      }
+      memory.dropHold(lease.partition(), lease.keyHash());
+      return null;
+    }
+
+    private long countHeld(Lease lease) {
+      return memory.heldEvents(lease.partition()).stream()
+          .filter(held -> Arrays.equals(held.keyHash(), lease.keyHash()))
+          .count();
+    }
+  }
+
+  /**
+   * Behaves like an owner that adds a key to its list only after the hold's answer. An owner asks
+   * for an event that it has just held only if that answer was lost, and this version wouldn't ask:
+   * it would run the handler. Being told that there is no hold makes the real owner do the same.
+   */
+  private static final class KeyAddedAfterTheAnswer extends InterceptedStore {
+    private long epoch;
+    private long position = -1;
+
+    KeyAddedAfterTheAnswer(InMemoryHoldStore memory) {
+      super(memory);
+    }
+
+    @Override
+    public void hold(
+        GroupPartition partition,
+        long epoch,
+        byte[] keyHash,
+        RawEvent event,
+        String error,
+        Duration firstRetry) {
+      super.hold(partition, epoch, keyHash, event, error, firstRetry);
+      this.epoch = epoch;
+      this.position = event.position();
+    }
+
+    @Override
+    public boolean append(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event) {
+      boolean answerWasLost = this.epoch == epoch && position == event.position();
+      return !answerWasLost && super.append(partition, epoch, keyHash, event);
+    }
+  }
+}
