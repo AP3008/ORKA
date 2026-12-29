@@ -2,6 +2,7 @@
 archunit = "1.5.1"
 error-prone = "2.54.0"
 error-prone-plugin = "5.2.0"
+flyway = "12.11.0"
 jspecify = "1.0.1"
 maven-publish = "0.37.0"
 nullaway = "0.14.4"
@@ -11,6 +12,8 @@ spring-boot = "4.2.1"
 [libraries]
 archunit = { module = "com.tngtech.archunit:archunit", version.ref = "archunit" }
 error-prone = { module = "com.google.errorprone:error_prone_core", version.ref = "error-prone" }
+flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
+flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flyway" }
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

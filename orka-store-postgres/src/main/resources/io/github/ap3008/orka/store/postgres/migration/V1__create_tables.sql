@@ -1,0 +1,47 @@
+create table orka.partition_claim (
+  group_id text,
+  topic text,
+  partition int,
+  epoch bigint not null,
+  replay_until bigint,
+  primary key (group_id, topic, partition)
+);
+
+create table orka.held_key (
+  group_id text,
+  topic text,
+  partition int,
+  key_hash bytea,
+  record_key bytea,
+  state text not null,
+  next_attempt_at timestamptz not null,
+  lease_token uuid,
+  lease_until timestamptz,
+  primary key (group_id, topic, partition, key_hash)
+);
+
+create table orka.held_event (
+  group_id text,
+  topic text,
+  partition int,
+  record_offset bigint,
+  key_hash bytea,
+  record_key bytea,
+  record_value bytea,
+  record_headers bytea,
+  record_timestamp bigint,
+  state text not null,
+  attempts int not null default 0,
+  last_error text,
+  held_at timestamptz not null,
+  finished_at timestamptz,
+  skipped_by text,
+  skip_reason text,
+  primary key (group_id, topic, partition, record_offset)
+);
+
+create index held_event_held on orka.held_event (group_id, topic, partition, key_hash, record_offset)
+  where state = 'HELD';
+
+create index held_event_done on orka.held_event (group_id, topic, partition, record_offset)
+  where state = 'DONE';

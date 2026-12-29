@@ -1,15 +1,16 @@
 package io.github.ap3008.orka.core.internal;
 
+import io.github.ap3008.orka.core.testing.InMemoryHoldStore;
 import java.time.Duration;
 
 /** Runs a test's own step right before or right after each transaction of the real store. */
-class InterceptedStore implements HoldStore {
+class InterceptedStore implements HoldStore, LeaseStore {
 
   Runnable before = () -> {};
   Runnable after = () -> {};
-  private final HoldStore store;
+  private final InMemoryHoldStore store;
 
-  InterceptedStore(HoldStore store) {
+  InterceptedStore(InMemoryHoldStore store) {
     this.store = store;
   }
 
@@ -39,6 +40,36 @@ class InterceptedStore implements HoldStore {
       Duration firstRetry) {
     before.run();
     store.hold(partition, epoch, keyHash, event, error, firstRetry);
+    after.run();
+  }
+
+  @Override
+  public Lease claim(String group, String topic, Duration length) {
+    before.run();
+    var lease = store.claim(group, topic, length);
+    after.run();
+    return lease;
+  }
+
+  @Override
+  public void renew(Lease lease, Duration length) {
+    before.run();
+    store.renew(lease, length);
+    after.run();
+  }
+
+  @Override
+  public Lease succeeded(Lease lease, Duration leaseForNext) {
+    before.run();
+    var next = store.succeeded(lease, leaseForNext);
+    after.run();
+    return next;
+  }
+
+  @Override
+  public void failed(Lease lease, String error, Duration delay) {
+    before.run();
+    store.failed(lease, error, delay);
     after.run();
   }
 }

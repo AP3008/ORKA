@@ -103,7 +103,7 @@ public final class PartitionOwner {
   }
 
   /** Runs the handler. Returns the class and message of what it threw, or null if it succeeded. */
-  private static @Nullable String errorOf(Handler handler) {
+  static @Nullable String errorOf(Handler handler) {
     try {
       handler.handle();
       return null;

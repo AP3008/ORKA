@@ -10,4 +10,6 @@ A held event must be retried exactly as it arrived, so ORKA wraps the key and va
 ## Consequences
 
 - The wrapping happens in the consumer factory and only for ORKA listeners. Other listeners that share the factory must not be affected.
-- A throwaway test on Spring Kafka 4.2.1 showed this working with `RECORD` and `BATCH`, both consumer group protocols, and with and without `ErrorHandlingDeserializer`.
+- ORKA works on a copy of the consumer factory. Only `DefaultKafkaConsumerFactory` itself can be copied, so any other class is refused, including its subclasses, whose overrides would be lost.
+- The raw parts travel from the deserializers to the listener as an extra header. ORKA removes it before the handler runs, but the application's `RecordInterceptor` and Kafka's `ConsumerInterceptor` can see it.
+- `RawBytesTest` shows this working on Spring Kafka 4.2.1 with `RECORD` and `BATCH`, both consumer group protocols, and with and without `ErrorHandlingDeserializer`.
