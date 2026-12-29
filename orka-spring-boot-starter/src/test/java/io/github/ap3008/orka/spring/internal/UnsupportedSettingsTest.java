@@ -48,6 +48,7 @@ import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.transaction.KafkaTransactionManager;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.handler.annotation.SendTo;
+import org.springframework.scheduling.annotation.Async;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -221,7 +222,10 @@ class UnsupportedSettingsTest {
         FutureListener.class,
         MonoListener.class,
         FluxListener.class,
-        SuspendListener.class
+        SuspendListener.class,
+        AsyncListener.class,
+        ComposedAsyncListener.class,
+        ListenerInAnAsyncClass.class
       })
   void refusesAnAsyncListener(Class<?> listener) {
     assertRefused(app, listener, "async");
@@ -324,6 +328,7 @@ class UnsupportedSettingsTest {
               .contains(
                   "batch",
                   "async",
+                  "void-async",
                   "reply",
                   "ack",
                   "commit",
@@ -500,6 +505,36 @@ class UnsupportedSettingsTest {
     }
   }
 
+  static class AsyncListener {
+
+    @Async
+    @OrderedRetry
+    @KafkaListener(topics = "payments", groupId = "orders")
+    void handle(String event) {}
+  }
+
+  @Async
+  @Retention(RetentionPolicy.RUNTIME)
+  @interface InBackground {}
+
+  static class ComposedAsyncListener {
+
+    @InBackground
+    @OrderedRetry
+    @KafkaListener(topics = "payments", groupId = "orders")
+    void handle(String event) {}
+  }
+
+  @InBackground
+  static class AsyncClass {}
+
+  static class ListenerInAnAsyncClass extends AsyncClass {
+
+    @OrderedRetry
+    @KafkaListener(topics = "payments", groupId = "orders")
+    void handle(String event) {}
+  }
+
   static class SendToListener {
 
     @OrderedRetry
@@ -603,6 +638,10 @@ class UnsupportedSettingsTest {
     CompletableFuture<Void> async(String event) {
       return CompletableFuture.completedFuture(null);
     }
+
+    @Async
+    @KafkaListener(id = "void-async", topics = "payments")
+    void voidAsync(String event) {}
 
     @KafkaListener(id = "reply", topics = "payments")
     @SendTo("replies")

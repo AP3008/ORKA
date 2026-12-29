@@ -1,6 +1,7 @@
 package io.github.ap3008.orka.spring.internal;
 
 import java.lang.annotation.Annotation;
+import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Objects;
@@ -29,6 +30,7 @@ import org.springframework.kafka.retrytopic.RetryTopicConfiguration;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.messaging.handler.annotation.SendTo;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.util.ClassUtils;
 
 /**
@@ -55,9 +57,13 @@ final class UnsupportedSettings {
     if (hasAnnotation(method, RetryableTopic.class)) {
       throw unsupported(method, "@RetryableTopic", "Remove one of the two.");
     }
-    if (isAsync(method)) {
+    if (hasAnnotation(method, Async.class)
+        || hasAnnotation(beanClass, Async.class)
+        || returnsBeforeItsResult(method)) {
       throw unsupported(
-          method, "an async method", "Wait for the result inside the method and return void.");
+          method,
+          "an async method",
+          "Finish the work inside the method: return void, without @Async.");
     }
     if (hasAnnotation(method, SendTo.class) || KafkaUtils.returnTypeMessageOrCollectionOf(method)) {
       throw unsupported(
@@ -81,12 +87,12 @@ final class UnsupportedSettings {
     }
   }
 
-  private static boolean hasAnnotation(Method method, Class<? extends Annotation> type) {
-    return AnnotatedElementUtils.hasAnnotation(method, type);
+  private static boolean hasAnnotation(AnnotatedElement element, Class<? extends Annotation> type) {
+    return AnnotatedElementUtils.hasAnnotation(element, type);
   }
 
   /** Goes by name for Reactor and Kotlin, which an application may not have. */
-  private static boolean isAsync(Method method) {
+  private static boolean returnsBeforeItsResult(Method method) {
     var result = method.getReturnType();
     var parameters = method.getParameterTypes();
     var classLoader = method.getDeclaringClass().getClassLoader();
