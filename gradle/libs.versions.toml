@@ -23,6 +23,7 @@ nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
 postgresql = { module = "org.postgresql:postgresql" }
 reactor-core = { module = "io.projectreactor:reactor-core" }
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "spring-boot" }
+spring-boot-starter-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
 spring-boot-starter-jackson = { module = "org.springframework.boot:spring-boot-starter-jackson" }
 spring-boot-starter-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
 spring-boot-starter-kafka = { module = "org.springframework.boot:spring-boot-starter-kafka" }
