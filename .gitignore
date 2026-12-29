@@ -2,3 +2,11 @@ docs/SPEC.md
 
 .gradle/
 build/
+
+.worktrees/
+.claude/settings.local.json
+
+.DS_Store
+.idea/
+*.iml
+.vscode/
