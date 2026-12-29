@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -66,22 +67,16 @@ class PlainListenerTest {
     await()
         .atMost(TIMEOUT)
         .until(() ->
-            runLog.runs().stream().filter(run -> isOther(run) && run.succeeded()).count() == others
-                && runLog.runs().stream()
-                    .anyMatch(run ->
-                        run.customer().equals("customer-1")
-                            && run.succeeded()
-                            && !run.startTime().isBefore(recovery)));
-    var failedCustomers =
-        runLog.runs().stream()
-            .filter(run -> !run.succeeded())
-            .map(HandlerRun::customer)
-            .collect(toSet());
-    assertEquals(Set.of("customer-1"), failedCustomers);
+            successes(run -> !run.customer().equals("customer-1")) == others + 1
+                && successes(run ->
+                    !run.startTime().isBefore(recovery) && run.customer().equals("customer-1"))
+                    > 0);
+    var failed = runLog.runs().stream().filter(run -> !run.succeeded());
+    assertEquals(Set.of("customer-1"), failed.map(HandlerRun::customer).collect(toSet()));
   }
 
-  private static boolean isOther(HandlerRun run) {
-    return !run.customer().equals("customer-1") && !run.customer().equals("priya");
+  private long successes(Predicate<HandlerRun> filter) {
+    return runLog.runs().stream().filter(HandlerRun::succeeded).filter(filter).count();
   }
 
   private void sendAndAwaitRun() {
