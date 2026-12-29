@@ -19,13 +19,15 @@ import javax.xml.xpath.XPathExpressionException;
 import javax.xml.xpath.XPathFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.FieldSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 
 /** Reads the POM and Gradle metadata that Gradle generates for every module it would publish. */
 class PublishedArtifactsTest {
 
+  private static final Set<String> MODULES =
+      Set.of("orka-core", "orka-store-postgres", "orka-spring-boot-starter");
   private static final Path ROOT = Path.of("..");
   private static final String PUBLICATION = "build/publications/maven/";
 
@@ -33,16 +35,16 @@ class PublishedArtifactsTest {
   void onlyTheThreeLibraryModulesArePublished() throws IOException {
     try (Stream<Path> modules = Files.list(ROOT)) {
       assertEquals(
-          Set.of("orka-core", "orka-store-postgres", "orka-spring-boot-starter"),
+          MODULES,
           modules
-              .filter(module -> Files.exists(pomOf(module)))
+              .filter(module -> Files.isDirectory(module.resolve("build/publications")))
               .map(module -> module.getFileName().toString())
               .collect(Collectors.toSet()));
     }
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"orka-core", "orka-store-postgres", "orka-spring-boot-starter"})
+  @FieldSource("MODULES")
   void pomHasEveryFieldMavenCentralRequires(String module) throws Exception {
     var pom = readPom(module);
 
@@ -66,7 +68,7 @@ class PublishedArtifactsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"orka-core", "orka-store-postgres", "orka-spring-boot-starter"})
+  @FieldSource("MODULES")
   void pomHasOnlyVersionedDependenciesAndNoneForTestsOrTheDemo(String module) throws Exception {
     var dependencies = nodes(readPom(module), "/project/dependencies/dependency");
 
@@ -86,7 +88,7 @@ class PublishedArtifactsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"orka-core", "orka-store-postgres", "orka-spring-boot-starter"})
+  @FieldSource("MODULES")
   void metadataListsMainSourcesAndJavadocJarsAndNoTestFixtures(String module) throws Exception {
     var prefix = module + "-" + text(readPom(module), "/project/version");
     var metadata = Files.readString(ROOT.resolve(module).resolve(PUBLICATION + "module.json"));
@@ -101,14 +103,10 @@ class PublishedArtifactsTest {
     assertFalse(metadata.contains("test-fixtures"), "the test fixtures are published");
   }
 
-  private static Path pomOf(Path module) {
-    return module.resolve(PUBLICATION + "pom-default.xml");
-  }
-
   private static Document readPom(String module) throws Exception {
     return DocumentBuilderFactory.newInstance()
         .newDocumentBuilder()
-        .parse(pomOf(ROOT.resolve(module)).toFile());
+        .parse(ROOT.resolve(module).resolve(PUBLICATION + "pom-default.xml").toFile());
   }
 
   private static void assertPresent(Document pom, String field) {

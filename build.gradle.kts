@@ -80,7 +80,8 @@ mapOf(
         }
 
         tasks.named<Javadoc>("javadoc") {
-            isFailOnError = source.any { it.readText().contains("\npublic ") }
+            val hasPublicTypes = source.any { it.readText().contains("\npublic ") }
+            isFailOnError = hasPublicTypes
         }
 
         configure<MavenPublishBaseExtension> {
