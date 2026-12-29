@@ -14,3 +14,4 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 - Every held event costs one extra progress save in Kafka. Healthy events cost nothing.
 - Deleting and recreating a topic while events are held is not supported. Drain the holds first.
 - In a throwaway simulation, 3,000 random runs with crashes and replays lost nothing and reordered nothing. One run left a key paused, which led to the second ending rule. That rule has not been simulated.
+- Workers don't lock `partition_claim` (ADR 0008). So a takeover that starts a replay must lock the partition's `held_key` rows after marking it as replaying, and a worker must check the mark after locking its `held_key` row. This order has been reasoned through, not tested yet.

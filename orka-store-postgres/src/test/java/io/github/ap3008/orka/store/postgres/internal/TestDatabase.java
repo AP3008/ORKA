@@ -1,19 +1,12 @@
 package io.github.ap3008.orka.store.postgres.internal;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.RawEvent;
-import io.github.ap3008.orka.core.internal.RawEvent.Header;
 import io.github.ap3008.orka.core.testing.HeldEvent;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import javax.sql.DataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -92,7 +85,7 @@ final class TestDatabase {
                 row.getLong("record_timestamp"),
                 row.getBytes("record_key"),
                 row.getBytes("record_value"),
-                headers(row.getBytes("record_headers")));
+                HeaderBytes.read(row.getBytes("record_headers")));
         return Optional.of(
             new HeldEvent(
                 row.getBytes("key_hash"),
@@ -101,25 +94,5 @@ final class TestDatabase {
                 row.getString("last_error")));
       }
     }
-  }
-
-  private static List<Header> headers(byte[] bytes) {
-    var in = ByteBuffer.wrap(bytes);
-    var headers = new ArrayList<Header>();
-    while (in.hasRemaining()) {
-      headers.add(new Header(new String(next(in), StandardCharsets.UTF_8), next(in)));
-    }
-    return headers;
-  }
-
-  private static byte[] next(ByteBuffer in) {
-    int length = in.getInt();
-    if (length == -1) {
-      return null;
-    }
-    assertTrue(length <= in.remaining());
-    byte[] bytes = new byte[length];
-    in.get(bytes);
-    return bytes;
   }
 }

@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.HoldStore.Takeover;
+import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -20,6 +21,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import javax.sql.DataSource;
@@ -30,9 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Pauses the owner's {@code hold} right before it commits and runs a second call meanwhile. The
- * broken versions change the store's SQL on its way to PostgreSQL, so the published code needs no
- * switch.
+ * Pauses one call right before it commits and runs a second one meanwhile. The broken versions
+ * change the store's SQL on its way to PostgreSQL, so the published code needs no switch.
  */
 @Timeout(60)
 class StoreRaceTest {
@@ -40,9 +41,14 @@ class StoreRaceTest {
   private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 0);
   private static final byte[] SAM = {1};
   private static final RawEvent EVENT = new RawEvent(1, 0, SAM, SAM, List.of());
+  private static final RawEvent NEXT_EVENT = new RawEvent(2, 0, SAM, SAM, List.of());
+  private static final Duration LEASE = Duration.ofSeconds(30);
   private static final UnaryOperator<String> REAL = UnaryOperator.identity();
-  private static final UnaryOperator<String> CLAIM_NOT_LOCKED = claimLock("");
-  private static final UnaryOperator<String> CLAIM_LOCKED_FOR_SHARE = claimLock(" for share");
+  private static final UnaryOperator<String> CLAIM_NOT_LOCKED = lock("orka.partition_claim", "");
+  private static final UnaryOperator<String> CLAIM_LOCKED_FOR_SHARE =
+      lock("orka.partition_claim", " for share");
+
+  private static final UnaryOperator<String> HOLD_NOT_LOCKED = lock("orka.held_key", "");
 
   private static DataSource database;
 
@@ -115,7 +121,7 @@ class StoreRaceTest {
 
   @Test
   void g5OwnerThatStopsInsideItsHoldLosesItAndThePartition() throws Exception {
-    var holding = holdAndPause(REAL);
+    var holding = startAndPause(this::hold, REAL);
 
     var takeover = takeOverWithin(Duration.ofSeconds(10));
     resume.countDown();
@@ -126,30 +132,191 @@ class StoreRaceTest {
     assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isEmpty());
   }
 
+  @Test
+  void g4EventThatArrivesWhileTheHoldIsLiftedIsRunByTheOwner() throws Exception {
+    var stored = appendDuringALift(REAL);
+
+    assertTrue(stored.waited());
+    assertFalse(stored.result());
+    assertFalse(isStranded());
+  }
+
+  @Test
+  void g4WithoutTheHoldLockTheEventIsStranded() throws Exception {
+    var stored = appendDuringALift(HOLD_NOT_LOCKED);
+
+    assertFalse(stored.waited());
+    assertTrue(stored.result());
+    assertTrue(isStranded());
+  }
+
+  @Test
+  void g4HoldThatIsStoredWhileTheOldOneIsLiftedIsANewOne() throws Exception {
+    var lease = holdAndClaim(LEASE);
+
+    var stored =
+        during(
+            store -> store.succeeded(lease, LEASE),
+            REAL,
+            store -> {
+              store.hold(PARTITION, epoch, SAM, NEXT_EVENT, "", Duration.ZERO);
+              return true;
+            });
+
+    assertTrue(stored.waited());
+    assertFalse(isStranded());
+    var next = new PostgresHoldStore(database).claim("payments", "transfers", LEASE);
+    assertEquals(2, next.event().position());
+  }
+
+  @Test
+  void g5NewOwnerKnowsTheEventWhoseSuccessIsBeingRecorded() throws Exception {
+    var lease = holdAndClaim(LEASE);
+
+    var takeover =
+        during(store -> store.succeeded(lease, LEASE), REAL, store -> store.takeOver(PARTITION, 1));
+
+    assertFalse(takeover.waited());
+    assertEquals(Set.of(1L), takeover.result().storedPositions());
+    long newEpoch = takeover.result().epoch();
+    assertFalse(new PostgresHoldStore(database).append(PARTITION, newEpoch, SAM, NEXT_EVENT));
+    assertFalse(isStranded());
+  }
+
+  @Test
+  void g4HoldIsNotLiftedWhileTheOwnerStoresAnEvent() throws Exception {
+    var lease = holdAndClaim(LEASE);
+
+    var next =
+        during(
+            store -> store.append(PARTITION, epoch, SAM, NEXT_EVENT),
+            REAL,
+            store -> store.succeeded(lease, LEASE));
+
+    assertTrue(next.waited());
+    assertEquals(2, next.result().event().position());
+    assertFalse(isStranded());
+  }
+
+  @Test
+  void g5RepeatedSuccessWaitsForTheFirstOneThatCommitsLate() throws Exception {
+    var lease = holdAndClaim(LEASE);
+    new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
+
+    var next =
+        during(
+            store -> store.succeeded(lease, LEASE), REAL, store -> store.succeeded(lease, LEASE));
+
+    assertTrue(next.waited());
+    assertEquals(2, next.result().event().position());
+    assertTrue(TestDatabase.heldEvent(database, PARTITION, 2).isPresent());
+  }
+
+  /**
+   * Both calls take a lock that ends with their transaction. So the claim's first statement has
+   * started, and sees event 1 as held, but locks the key only after event 1 is finished.
+   */
+  @Test
+  void g5ClaimDoesNotReturnAnEventThatWasFinishedWhileItLockedTheKey() throws Exception {
+    UnaryOperator<String> oneAtATime =
+        sql ->
+            sql.contains(" for update")
+                ? sql.replace("where", "where (select pg_advisory_xact_lock(1)) is not null and")
+                : sql;
+    var expired = holdAndClaim(Duration.ZERO);
+    new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
+
+    var claimed =
+        during(
+            store -> store.succeeded(expired, null),
+            oneAtATime,
+            store -> store.claim("payments", "transfers", LEASE));
+
+    assertTrue(claimed.waited());
+    assertEquals(2, claimed.result().event().position());
+  }
+
+  @Test
+  void g3ClaimPassesOverAKeyThatTheOwnerHasLocked() throws Exception {
+    byte[] priya = {2};
+    var store = new PostgresHoldStore(database);
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    var priyasEvent = new RawEvent(3, 0, priya, priya, List.of());
+    store.hold(PARTITION, epoch, priya, priyasEvent, "", Duration.ZERO);
+
+    var claimed =
+        during(
+            owner -> owner.append(PARTITION, epoch, SAM, NEXT_EVENT),
+            REAL,
+            worker -> worker.claim("payments", "transfers", LEASE));
+
+    assertFalse(claimed.waited());
+    assertEquals(3, claimed.result().event().position());
+  }
+
+  private SecondCall<Boolean> appendDuringALift(UnaryOperator<String> sql) throws Exception {
+    var lease = holdAndClaim(LEASE);
+    return during(
+        store -> store.succeeded(lease, LEASE),
+        sql,
+        store -> store.append(PARTITION, epoch, SAM, NEXT_EVENT));
+  }
+
+  private Lease holdAndClaim(Duration length) {
+    var store = new PostgresHoldStore(database);
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    return store.claim("payments", "transfers", length);
+  }
+
+  /** Whether an event is held that no worker will ever reach. */
+  private static boolean isStranded() throws SQLException {
+    try (var connection = database.getConnection();
+        var statement = connection.createStatement();
+        var rows =
+            statement.executeQuery(
+                "select from orka.held_event where state = 'HELD'"
+                    + " and (group_id, topic, partition, key_hash)"
+                    + " not in (select group_id, topic, partition, key_hash from orka.held_key)")) {
+      return rows.next();
+    }
+  }
+
   private <T> SecondCall<T> duringAHold(UnaryOperator<String> sql, Function<HoldStore, T> call)
+      throws Exception {
+    return during(this::hold, sql, call::apply);
+  }
+
+  private void hold(HoldStore store) {
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ofSeconds(1));
+  }
+
+  /** Pauses the first call right before it commits, and runs the second one meanwhile. */
+  private <T> SecondCall<T> during(
+      Consumer<PostgresHoldStore> firstCall,
+      UnaryOperator<String> sql,
+      Function<PostgresHoldStore, T> secondCall)
       throws Exception {
     var second = new Interceptor();
     second.sql = sql;
 
-    var holding = holdAndPause(sql);
-    var calling = threads.submit(() -> call.apply(new PostgresHoldStore(second.over(database))));
+    var pausing = startAndPause(firstCall, sql);
+    var calling =
+        threads.submit(() -> secondCall.apply(new PostgresHoldStore(second.over(database))));
     boolean waited = waitsForALock(calling);
     resume.countDown();
-    holding.get();
+    pausing.get();
     return new SecondCall<>(calling.get(), waited);
   }
 
-  /** Starts a hold and returns once it is about to commit. */
-  private Future<?> holdAndPause(UnaryOperator<String> sql) throws InterruptedException {
-    var owner = new Interceptor();
-    owner.sql = sql;
-    owner.beforeCommit = this::pause;
-    var holding =
-        threads.submit(() ->
-            new PostgresHoldStore(owner.over(database))
-                .hold(PARTITION, epoch, SAM, EVENT, "", Duration.ofSeconds(1)));
+  /** Starts a call and returns once it is about to commit. */
+  private Future<?> startAndPause(Consumer<PostgresHoldStore> call, UnaryOperator<String> sql)
+      throws InterruptedException {
+    var first = new Interceptor();
+    first.sql = sql;
+    first.beforeCommit = this::pause;
+    var pausing = threads.submit(() -> call.accept(new PostgresHoldStore(first.over(database))));
     paused.await();
-    return holding;
+    return pausing;
   }
 
   /** Tries again like an owner does, because its own wait for the lock can time out first. */
@@ -195,7 +362,7 @@ class StoreRaceTest {
     }
   }
 
-  private static UnaryOperator<String> claimLock(String lock) {
-    return sql -> sql.contains("orka.partition_claim") ? sql.replace(" for update", lock) : sql;
+  private static UnaryOperator<String> lock(String table, String lock) {
+    return sql -> sql.contains(table) ? sql.replace(" for update", lock) : sql;
   }
 }
