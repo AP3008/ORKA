@@ -26,6 +26,17 @@ class FailuresTest {
   }
 
   @Test
+  void endStopsOnlyThatCustomersFailures() {
+    failures.add("sam", FROM, UNTIL, Duration.ZERO);
+    failures.add("priya", FROM, UNTIL, Duration.ZERO);
+
+    failures.end("sam");
+
+    assertDoesNotThrow(() -> failures.failIfChosen("sam", FROM));
+    assertThrows(IllegalStateException.class, () -> failures.failIfChosen("priya", FROM));
+  }
+
+  @Test
   void failsAfterTheDelay() {
     failures.add("sam", FROM, UNTIL, Duration.ofSeconds(1));
 
