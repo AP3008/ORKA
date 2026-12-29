@@ -11,7 +11,10 @@ import org.jspecify.annotations.Nullable;
  */
 public final class Worker {
 
-  /** Runs the application's handler for a held event. */
+  /**
+   * Runs the application's handler for a held event. Throws {@link UnreadableEventException} if the
+   * event can't even be given to it.
+   */
   @FunctionalInterface
   public interface Handler {
     void handle(GroupPartition partition, RawEvent event) throws Exception;
@@ -19,7 +22,6 @@ public final class Worker {
 
   private static final Duration LEASE = Duration.ofSeconds(30);
   private static final Duration RENEW_EVERY = Duration.ofSeconds(10);
-  private static final Duration RETRY_AFTER = Duration.ofSeconds(1);
   private static final Duration RECORD_AGAIN_AFTER = Duration.ofSeconds(1);
   private static final int EVENTS_PER_ROUND = 100;
 
@@ -28,13 +30,21 @@ public final class Worker {
   private final String topic;
   private final Handler handler;
   private final Timing timing;
+  private final RetrySettings settings;
 
-  public Worker(LeaseStore store, String group, String topic, Handler handler, Timing timing) {
+  public Worker(
+      LeaseStore store,
+      String group,
+      String topic,
+      Handler handler,
+      Timing timing,
+      RetrySettings settings) {
     this.store = store;
     this.group = group;
     this.topic = topic;
     this.handler = handler;
     this.timing = timing;
+    this.settings = settings;
   }
 
   /**
@@ -82,9 +92,9 @@ public final class Worker {
   /** Returns the lease with the key's next event, or null if this round is over. */
   private @Nullable Lease run(Lease lease, @Nullable Duration leaseForNext)
       throws InterruptedException {
-    var error = PartitionOwner.errorOf(() -> handler.handle(lease.partition(), lease.event()));
-    if (error != null) {
-      store.failed(lease, error, RETRY_AFTER);
+    var failure = PartitionOwner.failureOf(() -> handler.handle(lease.partition(), lease.event()));
+    if (failure != null) {
+      store.failed(lease, failure.error(), failure.delay(settings, lease.attempts() + 1));
       return null;
     }
     while (true) {

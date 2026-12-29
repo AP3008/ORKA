@@ -51,6 +51,9 @@ public abstract class LeaseStoreContract {
    */
   protected abstract boolean isWiped(GroupPartition partition, long position);
 
+  /** Whether a key is on hold and needs attention. */
+  protected abstract boolean needsAttention(GroupPartition partition, byte[] keyHash);
+
   @BeforeEach
   void takeOver() {
     epoch = holds().takeOver(PARTITION, 0).epoch();
@@ -232,6 +235,72 @@ public abstract class LeaseStoreContract {
   }
 
   @Test
+  void g1LeaseCountsTheFailuresOfItsOwnEvent() {
+    hold(SAM, 1, NOW);
+    append(SAM, 2);
+    var first = claim(LATER);
+    assertEquals(1, first.attempts());
+    leases().failed(first, ERROR, NOW);
+
+    var again = claim(LATER);
+    assertEquals(2, again.attempts());
+    var next = leases().succeeded(again, LATER);
+    assertNotNull(next);
+    assertEquals(0, next.attempts());
+    leases().failed(next, ERROR, NOW);
+    assertEquals(1, claim(LATER).attempts());
+  }
+
+  @Test
+  void g1HoldThatNeedsAttentionIsNeverClaimedAndKeepsLaterEvents() {
+    hold(SAM, 1, null);
+    hold(PRIYA, 2, NOW);
+
+    assertTrue(needsAttention(PARTITION, SAM));
+    assertFalse(needsAttention(PARTITION, PRIYA));
+    assertTrue(append(SAM, 3));
+    assertEquals(2, claim(LATER).event().position());
+    assertNoneDue();
+    assertEquals(1, heldEvent(PARTITION, 1).orElseThrow().attempts());
+    assertTrue(heldEvent(PARTITION, 3).isPresent());
+    assertEquals(2, holds().takeOver(PARTITION, 0).heldKeys().size());
+  }
+
+  @Test
+  void g1RepeatedHoldNeitherSetsNorClearsNeedsAttention() {
+    hold(SAM, 1, null);
+    hold(SAM, 1, NOW);
+    hold(SAM, 2, NOW);
+    hold(PRIYA, 3, NOW);
+    hold(PRIYA, 3, null);
+    hold(PRIYA, 4, null);
+
+    assertTrue(needsAttention(PARTITION, SAM));
+    assertFalse(needsAttention(PARTITION, PRIYA));
+    assertEquals(1, heldEvent(PARTITION, 1).orElseThrow().attempts());
+    assertEquals(3, claim(LATER).event().position());
+    assertNoneDue();
+  }
+
+  @Test
+  void g1FailureCanMakeTheKeyNeedAttention() {
+    hold(SAM, 1, NOW);
+    var lease = claim(LATER);
+
+    leases().failed(lease, "last", null);
+    leases().failed(lease, "repeated", null);
+    leases().failed(lease, "repeated", NOW);
+    leases().renew(lease, NOW);
+
+    assertTrue(needsAttention(PARTITION, SAM));
+    assertEquals(2, heldEvent(PARTITION, 1).orElseThrow().attempts());
+    assertEquals("last", heldEvent(PARTITION, 1).orElseThrow().error());
+    assertNoneDue();
+    assertTrue(append(SAM, 2));
+    assertNoneDue();
+  }
+
+  @Test
   void g5LostLeaseChangesNothing() {
     hold(SAM, 1, NOW);
     append(SAM, 2);
@@ -241,11 +310,13 @@ public abstract class LeaseStoreContract {
     assertNull(leases().succeeded(lost, LATER));
     assertNull(leases().succeeded(lost, null));
     leases().failed(lost, "late", LATER);
+    leases().failed(lost, "late", null);
     leases().renew(lost, LATER);
 
     var held = heldEvent(PARTITION, 1).orElseThrow();
     assertEquals(1, held.attempts());
     assertEquals(ERROR, held.error());
+    assertFalse(needsAttention(PARTITION, SAM));
     assertGoesOnWithEvent2(leases().succeeded(current, NOW));
     assertEquals(2, claim(LATER).event().position());
   }

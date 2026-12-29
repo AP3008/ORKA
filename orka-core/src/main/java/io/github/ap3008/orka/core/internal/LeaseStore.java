@@ -21,9 +21,11 @@ public interface LeaseStore {
    *
    * @param token random, and new for each claim
    * @param event the key's oldest held event, which is the one with the lowest position
+   * @param attempts how many times that event has failed so far
    */
   @SuppressWarnings("ArrayRecordComponent")
-  record Lease(GroupPartition partition, byte[] keyHash, UUID token, RawEvent event) {}
+  record Lease(
+      GroupPartition partition, byte[] keyHash, UUID token, RawEvent event, int attempts) {}
 
   /**
    * Claims the key that has been due longest, among those of a group and topic that wait for a
@@ -58,10 +60,12 @@ public interface LeaseStore {
 
   /**
    * Records that the lease's event failed: adds one to its attempts, keeps the error, and gives up
-   * the lease. The key is due again after {@code delay}. If the lease is lost, nothing changes.
+   * the lease. If the lease is lost, nothing changes.
    *
    * @param error the class and message of what the handler threw; may contain customer data, so
    *     never log it
+   * @param delay how long from now the key is due again; or null if it needs attention, so that no
+   *     worker claims it
    */
-  void failed(Lease lease, String error, Duration delay);
+  void failed(Lease lease, String error, @Nullable Duration delay);
 }

@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
+import io.github.ap3008.orka.core.internal.PartitionOwner;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
 import io.github.ap3008.orka.core.internal.Timing;
 import io.github.ap3008.orka.core.internal.Worker;
 import java.io.IOException;
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** The real worker on the real store, with a pool of one connection. */
@@ -120,8 +123,39 @@ class PostgresWorkerTest {
 
     assertEquals(List.of(1L, 1L, 2L), ran);
     assertEquals(List.of(false, false, false), claimedByAnother);
-    assertTrue(waited.toMillis() >= 900, waited::toString);
+    assertTrue(waited.toMillis() >= 700, waited::toString);
     assertFalse(store.append(PARTITION, epoch, SAM, event(3)));
+  }
+
+  static List<String> messages() {
+    return List.of("\0a".repeat(2_500), "x" + "\ud83d\ude00".repeat(2_500), "\ude00 broken \ud83d");
+  }
+
+  @ParameterizedTest(name = "{index}")
+  @MethodSource("messages")
+  void g1FailureWithAnyMessageIsStoredByTheOwnerAndByAWorker(String message) throws Exception {
+    var failure = new IOException(message);
+    var atOnce = new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100);
+    var owner = PartitionOwner.takeOver(store, PARTITION, 0, saved -> {}, atOnce);
+
+    owner.arrived(
+        event(1),
+        () -> {
+          throw failure;
+        });
+
+    var held = TestDatabase.heldEvent(database, PARTITION, 1).orElseThrow();
+    assertEquals(1, held.attempts());
+    assertTrue(held.error().startsWith("java.io.IOException: "), held::error);
+    assertTrue(
+        worker(
+                event -> {
+                  throw failure;
+                })
+            .round());
+    var again = TestDatabase.heldEvent(database, PARTITION, 1).orElseThrow();
+    assertEquals(2, again.attempts());
+    assertEquals(held.error(), again.error());
   }
 
   private static Duration since(long start) {
@@ -134,7 +168,12 @@ class PostgresWorkerTest {
 
   private Worker worker(Handler handler) {
     return new Worker(
-        store, "payments", "transfers", (partition, event) -> handler.handle(event), TIMING);
+        store,
+        "payments",
+        "transfers",
+        (partition, event) -> handler.handle(event),
+        TIMING,
+        new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(1), 100));
   }
 
   private long holdTwoEvents() {

@@ -2,7 +2,9 @@ package io.github.ap3008.orka.core.internal;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import io.github.ap3008.orka.core.testing.InMemoryHoldStore;
@@ -30,7 +32,13 @@ class PartitionOwnerTest {
 
   @BeforeEach
   void takeOver() {
-    owner = PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress);
+    owner = takeOver(100);
+  }
+
+  private PartitionOwner takeOver(int maxAttempts) {
+    var settings =
+        new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), maxAttempts, () -> 0);
+    return PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress, settings);
   }
 
   @Test
@@ -107,7 +115,7 @@ class PartitionOwnerTest {
     failing.add(0L);
     arrive(0, "sam");
 
-    owner = PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress);
+    owner = takeOver(100);
     arrive(0, "sam");
     arrive(1, "sam");
 
@@ -207,6 +215,59 @@ class PartitionOwnerTest {
   }
 
   @Test
+  void g1OnlyAttemptNeedsAttentionAtOnceAndLaterEventsAreHeldBehindIt() {
+    owner = takeOver(1);
+    failing.add(0L);
+
+    arrive(0, "sam");
+    arrive(1, "sam");
+    arrive(2, "priya");
+
+    assertEquals(List.of(0L, 2L), runs);
+    assertEquals(List.of(0L, 1L), held());
+    assertTrue(needsAttention(0));
+  }
+
+  @Test
+  void g1UnreadableEventNeedsAttentionAfterOneAttempt() {
+    arriveThrowing(0, new UnreadableEventException(new IllegalStateException("not JSON")));
+    arriveThrowing(1, new IllegalStateException(new UnreadableEventException(new Exception())));
+
+    assertTrue(needsAttention(0));
+    assertEquals(1, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+    assertEquals("java.lang.IllegalStateException: not JSON", errorAt(0));
+    assertFalse(needsAttention(1));
+  }
+
+  @Test
+  void g1NeedsAttentionWhoseAnswerWasLostStays() {
+    owner = takeOver(1);
+    failing.add(0L);
+    store.after = PartitionOwnerTest::breakDown;
+    assertFallback(0);
+    store.after = () -> {};
+
+    arrive(0, "sam");
+
+    assertEquals(List.of(0L), runs);
+    assertTrue(needsAttention(0));
+    assertEquals(1, memory.heldEvent(PARTITION, 0).orElseThrow().attempts());
+  }
+
+  @Test
+  void g1ErrorTextIsCutAndHoldsOnlyWhatAnyStoreCanKeep() {
+    String type = "java.lang.IllegalStateException: ";
+
+    arriveThrowing(0, new IllegalStateException("\0a\0b".repeat(2_500)));
+    arriveThrowing(1, new IllegalStateException("x" + "\ud83d\ude00".repeat(2_500)));
+    arriveThrowing(2, new IllegalStateException("\ude00 broken \ud83d"));
+
+    assertEquals(type + "ab".repeat(483) + "a", errorAt(0));
+    assertEquals(type + "x" + "\ud83d\ude00".repeat(483), errorAt(1));
+    assertEquals(type + "? broken ?", errorAt(2));
+  }
+
+  @Test
   void g1ErrorTextIsKeptAndABrokenExceptionStillHoldsTheEvent() {
     var broken =
         new IllegalStateException() {
@@ -248,6 +309,11 @@ class PartitionOwnerTest {
         () -> {
           throw failure;
         });
+  }
+
+  private boolean needsAttention(long position) {
+    return memory.needsAttention(
+        PARTITION, memory.heldEvent(PARTITION, position).orElseThrow().keyHash());
   }
 
   private String errorAt(long position) {
