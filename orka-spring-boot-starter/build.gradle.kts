@@ -4,6 +4,8 @@ dependencies {
     compileOnly(platform(libs.spring.boot.dependencies))
     compileOnly(libs.spring.boot.starter.kafka)
 
+    testImplementation(libs.kotlin.stdlib)
+    testImplementation(libs.reactor.core)
     testImplementation(libs.spring.boot.starter.kafka)
     testImplementation(libs.spring.boot.starter.test)
 

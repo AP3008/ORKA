@@ -29,20 +29,21 @@ final class OrderedRetryListener<K, V>
 
   /**
    * Wraps the container's listener and marks its consumer properties for {@link
-   * ConsumerFactoryDecorator}. The properties are copied first, because containers may share them.
+   * ConsumerFactoryDecorator} with the name of its method. The properties are copied first, because
+   * containers may share them.
    *
    * <p>The null checks make Spring find an error that {@link #putErrorBack} put back if an error
    * handler delivers the same record object again.
    */
   @SuppressWarnings("unchecked")
-  static <K, V> void wrap(AbstractMessageListenerContainer<K, V> container) {
+  static <K, V> void wrap(AbstractMessageListenerContainer<K, V> container, String method) {
     var settings = container.getContainerProperties();
     container.setupMessageListener(
         new OrderedRetryListener<>(
             (AcknowledgingConsumerAwareMessageListener<K, V>)
                 Objects.requireNonNull(settings.getMessageListener())));
     var consumerProperties = (Properties) settings.getKafkaConsumerProperties().clone();
-    consumerProperties.setProperty(ConsumerFactoryDecorator.MARKER, "true");
+    consumerProperties.setProperty(ConsumerFactoryDecorator.MARKER, method);
     settings.setKafkaConsumerProperties(consumerProperties);
     settings.setCheckDeserExWhenKeyNull(true);
     settings.setCheckDeserExWhenValueNull(true);

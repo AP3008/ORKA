@@ -12,7 +12,6 @@ import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.kafka.config.AbstractKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
-import org.springframework.util.Assert;
 import org.springframework.util.ReflectionUtils;
 
 /**
@@ -22,6 +21,7 @@ import org.springframework.util.ReflectionUtils;
  */
 final class ConsumerFactoryDecorator implements BeanPostProcessor {
 
+  /** Marks the consumer properties of an ORKA listener. Its value is the name of the method. */
   static final String MARKER = "orka.ordered-retry";
 
   @Override
@@ -61,7 +61,8 @@ final class ConsumerFactoryDecorator implements BeanPostProcessor {
 
   /**
    * Creates the consumer from a copy of the factory, so that the application's own factory never
-   * changes. A subclass can't be copied, and its overrides must not be lost silently.
+   * changes. {@link UnsupportedSettings} has refused subclasses, because a copy would lose their
+   * overrides.
    */
   private static <K, V> Consumer<K, V> createConsumer(
       ConsumerFactory<K, V> original,
@@ -69,11 +70,6 @@ final class ConsumerFactoryDecorator implements BeanPostProcessor {
       @Nullable String clientIdPrefix,
       @Nullable String clientIdSuffix,
       Properties marked) {
-    Assert.state(
-        original.getClass() == DefaultKafkaConsumerFactory.class,
-        () ->
-            "@OrderedRetry needs a DefaultKafkaConsumerFactory, not "
-                + original.getClass().getName());
     var configs = original.getConfigurationProperties();
     var copy = new DefaultKafkaConsumerFactory<K, V>(configs);
     ReflectionUtils.shallowCopyFieldState(original, copy);
