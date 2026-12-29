@@ -1,8 +1,6 @@
 package io.github.ap3008.orka.spring.internal;
 
 import io.github.ap3008.orka.spring.OrderedRetry;
-import io.github.ap3008.orka.spring.OrkaDataSource;
-import javax.sql.DataSource;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
@@ -35,11 +33,8 @@ class OrkaAutoConfiguration {
   }
 
   @Bean
-  static OrkaDatabase orkaInternalDatabase(
-      ListableBeanFactory beans,
-      @OrkaDataSource ObjectProvider<DataSource> marked,
-      OrkaProperties properties) {
-    return new OrkaDatabase(beans, marked, properties.migrate());
+  static OrkaDatabase orkaInternalDatabase(ListableBeanFactory beans, OrkaProperties properties) {
+    return new OrkaDatabase(beans, properties.migrate());
   }
 
   @Bean

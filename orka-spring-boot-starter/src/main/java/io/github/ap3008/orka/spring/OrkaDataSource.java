@@ -5,7 +5,6 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-import org.springframework.beans.factory.annotation.Qualifier;
 
 /**
  * Marks the {@code DataSource} bean whose PostgreSQL database ORKA keeps its tables in. Without it,
@@ -22,7 +21,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
  * {@code DataSource} they use now.
  */
 @Documented
-@Qualifier
-@Target({ElementType.METHOD, ElementType.PARAMETER, ElementType.TYPE})
+@Target({ElementType.METHOD, ElementType.TYPE})
 @Retention(RetentionPolicy.RUNTIME)
 public @interface OrkaDataSource {}

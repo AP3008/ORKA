@@ -6,13 +6,11 @@ import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Objects;
-import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.util.ClassUtils;
@@ -31,16 +29,11 @@ final class OrkaDatabase {
           + " of the orka-store-postgres jar in the order of their versions";
 
   private final ListableBeanFactory beans;
-  private final ObjectProvider<DataSource> marked;
   private final boolean migrate;
   private final SingletonSupplier<PostgresHoldStore> store = SingletonSupplier.of(this::open);
 
-  /**
-   * @param marked the {@code DataSource} beans with {@link OrkaDataSource}
-   */
-  OrkaDatabase(ListableBeanFactory beans, ObjectProvider<DataSource> marked, boolean migrate) {
+  OrkaDatabase(ListableBeanFactory beans, boolean migrate) {
     this.beans = beans;
-    this.marked = marked;
     this.migrate = migrate;
   }
 
@@ -76,28 +69,24 @@ final class OrkaDatabase {
   }
 
   private DataSource findDataSource() {
-    var candidates = marked.stream().toList();
-    if (candidates.size() > 1) {
-      var names =
-          BeanFactoryUtils.beansOfTypeIncludingAncestors(beans, DataSource.class)
-              .entrySet()
-              .stream()
-              .filter(bean -> candidates.contains(bean.getValue()))
-              .map(bean -> bean.getKey())
-              .collect(Collectors.joining(", "));
+    var marked =
+        BeanFactoryUtils.beanNamesForAnnotationIncludingAncestors(beans, OrkaDataSource.class);
+    if (marked.length > 1) {
       throw new IllegalStateException(
-          "Only one DataSource can have @OrkaDataSource, but these do: " + names + ".");
+          "Only one DataSource can have @OrkaDataSource, but these do: "
+              + String.join(", ", marked)
+              + ".");
     }
-    if (!candidates.isEmpty()) {
-      return candidates.get(0);
+    if (marked.length == 1) {
+      return beans.getBean(marked[0], DataSource.class);
     }
     try {
       return beans.getBean(DataSource.class);
     } catch (NoUniqueBeanDefinitionException e) {
-      var names = Objects.requireNonNull(e.getBeanNamesFound());
+      var all = BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, DataSource.class);
       throw new IllegalStateException(
-          "ORKA doesn't know which DataSource to use, because none of these is primary: "
-              + String.join(", ", names)
+          "ORKA doesn't know which DataSource to use, because not exactly one of these is primary: "
+              + String.join(", ", all)
               + ". Mark one with @OrkaDataSource.",
           e);
     } catch (NoSuchBeanDefinitionException e) {
@@ -137,10 +126,13 @@ final class OrkaDatabase {
     }
   }
 
-  /** Flyway needs two connections at once. Without this check, its error wouldn't say so. */
+  /**
+   * Flyway needs two connections at once. Without this check, its error wouldn't say so. A lazy
+   * proxy connects only when its connection is used, so this reads the metadata.
+   */
   private static void checkSecondConnection(DataSource dataSource) {
-    try {
-      dataSource.getConnection().close();
+    try (var second = dataSource.getConnection()) {
+      second.getMetaData();
     } catch (SQLException e) {
       throw new IllegalStateException(
           "ORKA needs two connections at once to create its tables, but got only one. Allow the"
@@ -177,7 +169,8 @@ final class OrkaDatabase {
                 + " and set orka.migrate=false.",
             e);
       }
-      throw e;
+      throw new IllegalStateException(
+          "ORKA could not create or update its tables in the schema 'orka'.", e);
     }
   }
 }

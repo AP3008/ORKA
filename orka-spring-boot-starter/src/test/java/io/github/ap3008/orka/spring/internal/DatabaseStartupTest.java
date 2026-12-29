@@ -143,7 +143,10 @@ class DatabaseStartupTest {
   void refusesToChooseBetweenEqualDataSources() {
     var other = TestDatabase.create();
     twoDataSources(Equal.class, other)
-        .run(context -> assertRefused(context, "none of these is primary: first, dataSource."));
+        .run(context ->
+            assertRefused(context, "exactly one of these is primary: first, dataSource."));
+    twoDataSources(PrimaryTwice.class, other)
+        .run(context -> assertRefused(context, "exactly one of these is primary: first, second."));
     twoDataSources(MarkedTwice.class, other)
         .run(context -> assertRefused(context, "but these do: first, second."));
 
@@ -283,16 +286,31 @@ class DatabaseStartupTest {
             assertRefused(context, "PostgreSQL 15 or newer", "to " + product + " " + version));
   }
 
-  @Test
-  void refusesAPoolWithOneConnection() {
-    app.withPropertyValues(database.settings())
-        .withPropertyValues(
-            "spring.datasource.hikari.maximum-pool-size=1",
-            "spring.datasource.hikari.connection-timeout=250")
-        .withBean(OrderedListener.class)
-        .run(context -> assertRefused(context, "two connections at once", "at least 2"));
+  /** A lazy proxy takes no connection until something uses it, so it could hide the problem. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void refusesAPoolWithOneConnection(boolean lazyProxy) {
+    try (var pool = new HikariDataSource()) {
+      pool.setDataSource(database.connect());
+      pool.setMaximumPoolSize(1);
+      pool.setConnectionTimeout(250);
+      app.withBean(
+              DataSource.class, () -> lazyProxy ? new LazyConnectionDataSourceProxy(pool) : pool)
+          .withBean(OrderedListener.class)
+          .run(context -> assertRefused(context, "two connections at once", "at least 2"));
+    }
 
     assertThat(database.tables()).isEmpty();
+  }
+
+  /** A team that ran the SQL and then removed the setting has tables without a history. */
+  @Test
+  void refusesTablesThatFlywayDidNotCreate() {
+    database.execute("create schema orka create table held_key (id int)");
+
+    app.withPropertyValues(database.settings())
+        .withBean(OrderedListener.class)
+        .run(context -> assertRefused(context, "ORKA could not create or update its tables"));
   }
 
   /** The failure itself has the message, not a cause below Spring's own errors. */
@@ -335,7 +353,7 @@ class DatabaseStartupTest {
 
   static class MarkedNoCandidate {
 
-    @Bean(defaultCandidate = false)
+    @Bean(autowireCandidate = false)
     @OrkaDataSource
     DataSource first(Databases databases) {
       return databases.chosen.connect();
@@ -371,6 +389,21 @@ class DatabaseStartupTest {
 
     @Bean
     DataSource dataSource(Databases databases) {
+      return databases.other.connect();
+    }
+  }
+
+  static class PrimaryTwice {
+
+    @Bean
+    @Primary
+    DataSource first(Databases databases) {
+      return databases.chosen.connect();
+    }
+
+    @Bean
+    @Primary
+    DataSource second(Databases databases) {
       return databases.other.connect();
     }
   }
