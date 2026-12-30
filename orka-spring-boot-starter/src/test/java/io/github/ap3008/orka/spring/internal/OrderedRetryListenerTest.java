@@ -2,10 +2,11 @@ package io.github.ap3008.orka.spring.internal;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -17,6 +18,7 @@ import static org.mockito.Mockito.when;
 import io.github.ap3008.orka.core.internal.FallbackException;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.RawEvent;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.List;
@@ -24,13 +26,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Stream;
 import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.serialization.LongDeserializer;
@@ -41,19 +41,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.core.log.LogAccessor;
+import org.mockito.ArgumentCaptor;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.ConsumerSeekAware;
 import org.springframework.kafka.listener.ContainerProperties;
-import org.springframework.kafka.support.KafkaUtils;
-import org.springframework.kafka.support.serializer.DeserializationException;
-import org.springframework.kafka.support.serializer.SerializationUtils;
 
 class OrderedRetryListenerTest {
 
-  private static final LogAccessor LOG = new LogAccessor(OrderedRetryListenerTest.class);
   private static final TopicPartition PARTITION = new TopicPartition("payments", 0);
 
   private final AtomicInteger handled = new AtomicInteger();
@@ -68,31 +64,25 @@ class OrderedRetryListenerTest {
         .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null));
   }
 
-  /** A {@code RecordInterceptor} that looks at failures can still read both. */
+  /**
+   * G1 and ADR 0006, also for the first event of a partition. The raw bytes of a key that can't be
+   * read are still the key.
+   */
   @Test
-  void leavesTheBytesOfAnUnreadableKeyAndValueInTheHeaders() {
+  void holdsAnUnreadableKeyAndValueForAttention() {
     var record = new ConsumerRecord<Long, Long>("payments", 0, 0, null, null);
     var key = new RawBytesDeserializer<>(new LongDeserializer(), true);
     var value = new RawBytesDeserializer<>(new LongDeserializer(), false);
     key.deserialize("payments", record.headers(), ByteBuffer.wrap(new byte[] {1}));
     value.deserialize("payments", record.headers(), ByteBuffer.wrap(new byte[] {2}));
 
-    var thrown =
-        assertThrows(
-            DeserializationException.class, () -> listener.onMessage(record, null, consumer));
+    listener.onMessage(record, null, consumer);
 
-    assertFalse(thrown.isKey());
-    assertArrayEquals(
-        new byte[] {1}, bytesIn(record, KafkaUtils.KEY_DESERIALIZER_EXCEPTION_HEADER));
-    assertArrayEquals(
-        new byte[] {2}, bytesIn(record, KafkaUtils.VALUE_DESERIALIZER_EXCEPTION_HEADER));
-    assertEquals(
-        List.of(KafkaUtils.KEY_DESERIALIZER_EXCEPTION_HEADER),
-        Stream.of(thrown.getHeaders().toArray()).map(Header::key).toList());
-  }
-
-  private static byte[] bytesIn(ConsumerRecord<?, ?> record, String header) {
-    return SerializationUtils.getExceptionFromHeader(record, header, LOG).getData();
+    var held = ArgumentCaptor.forClass(RawEvent.class);
+    verify(store).hold(any(), anyLong(), any(), held.capture(), anyString(), isNull());
+    assertArrayEquals(new byte[] {1}, held.getValue().key());
+    assertArrayEquals(new byte[] {2}, held.getValue().value());
+    assertEquals(0, handled.get());
   }
 
   /**

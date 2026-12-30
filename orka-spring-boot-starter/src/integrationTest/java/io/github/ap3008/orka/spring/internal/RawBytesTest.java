@@ -126,7 +126,7 @@ class RawBytesTest {
           .until(() ->
               seen.plain.size() == 4
                   && seen.ordered.size() == 5
-                  && seen.rawOn(broken.topic()).size() >= 2);
+                  && seen.rawOn(broken.topic()).size() == 2);
 
       var expected =
           List.of(
@@ -142,7 +142,7 @@ class RawBytesTest {
           seen.orderedOn(text.topic()));
 
       assertRawEvents(readable, seen.rawOn(topic));
-      assertRawEvents(List.of(broken, broken), seen.rawOn(broken.topic()).subList(0, 2));
+      assertRawEvents(List.of(broken, afterBroken), seen.rawOn(broken.topic()));
       assertRawEvents(List.of(text), seen.rawOn(text.topic()));
       var error = seen.rawOn(broken.topic()).getFirst().rawValue.error();
       assertArrayEquals(broken.value(), error.getData());
@@ -250,7 +250,6 @@ class RawBytesTest {
       seen.ordered.add(handled(record));
     }
 
-    /** Has a consumer of its own, because the unreadable event stops its thread. */
     @OrderedRetry
     @KafkaListener(groupId = "ordered-broken", topics = "${topic}-broken")
     void broken(ConsumerRecord<String, Payment> record) {

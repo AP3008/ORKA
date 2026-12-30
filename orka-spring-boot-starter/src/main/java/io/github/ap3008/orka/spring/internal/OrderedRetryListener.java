@@ -6,6 +6,7 @@ import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.PartitionOwner;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.internal.RetrySettings;
+import io.github.ap3008.orka.core.internal.UnreadableEventException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -17,18 +18,15 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.header.Headers;
-import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.utils.Utils;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.listener.AbstractMessageListenerContainer;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.adapter.AbstractDelegatingMessageListenerAdapter;
 import org.springframework.kafka.support.Acknowledgment;
-import org.springframework.kafka.support.KafkaUtils;
-import org.springframework.kafka.support.serializer.SerializationUtils;
 
 /**
  * Sits between the container and the application's listener, and lets a {@link PartitionOwner}
@@ -105,9 +103,6 @@ final class OrderedRetryListener<K, V>
           "The raw parts of the event are missing. A RecordInterceptor must return the record it was"
               + " given, or one with all of its headers.");
     }
-    putErrorBack(parts.rawKey, record.headers());
-    putErrorBack(parts.rawValue, record.headers());
-    failIfUnreadable(parts, record.headers());
 
     var partition = new TopicPartition(record.topic(), record.partition());
     var owner = owners.get().get(partition);
@@ -116,7 +111,7 @@ final class OrderedRetryListener<K, V>
       owners.get().put(partition, owner);
     }
     try {
-      owner.arrived(rawEvent(record, parts), () -> callHandler(record));
+      owner.arrived(rawEvent(record, parts), () -> callHandler(record, parts));
     } catch (PartitionLostException e) {
       owners.get().remove(partition);
       throw e;
@@ -160,25 +155,40 @@ final class OrderedRetryListener<K, V>
 
   /** Runs the handler for a held event, on the thread of a worker. */
   void retry(ConsumerRecord<K, V> record) throws Exception {
-    failIfUnreadable(Objects.requireNonNull(RawPartsHeader.take(record)), record.headers());
-    callHandler(record);
+    callHandler(record, Objects.requireNonNull(RawPartsHeader.take(record)));
   }
 
   /**
    * Throws what the handler threw, without the exceptions that Spring wraps around it. The handler
    * never gets the consumer, not even among the headers, because a worker has none to give.
+   *
+   * @throws UnreadableEventException if the event could not be given to the handler (ADR 0006)
    */
-  private void callHandler(ConsumerRecord<K, V> record) throws Exception {
+  private void callHandler(ConsumerRecord<K, V> record, RawPartsHeader parts) throws Exception {
+    failIfUnreadable(parts.rawKey);
+    failIfUnreadable(parts.rawValue);
     try {
       delegate.onMessage(record, null, null);
-    } catch (ListenerExecutionFailedException e) {
+    } catch (RuntimeException e) {
       Exception failure = e;
       while (failure instanceof ListenerExecutionFailedException
           && failure.getCause() instanceof Exception cause) {
         failure = cause;
       }
-      throw failure;
+      throw ConversionFailure.isBeforeHandler(failure) ? unreadable(failure) : failure;
     }
+  }
+
+  private static void failIfUnreadable(RawPartsHeader.@Nullable Part part)
+      throws UnreadableEventException {
+    if (part != null && part.error() != null) {
+      throw unreadable(part.error());
+    }
+  }
+
+  /** Keeps the root cause, because Spring's own message often says only that something failed. */
+  private static UnreadableEventException unreadable(Exception failure) {
+    return new UnreadableEventException(NestedExceptionUtils.getMostSpecificCause(failure));
   }
 
   /**
@@ -219,33 +229,5 @@ final class OrderedRetryListener<K, V>
       Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
     owners.get().keySet().removeAll(assignments.keySet());
     super.onPartitionsAssigned(assignments, callback);
-  }
-
-  /** Restores Spring's own error header, for a {@code RecordInterceptor} that looks at failures. */
-  private static void putErrorBack(RawPartsHeader.@Nullable Part part, Headers headers) {
-    if (part != null && part.error() != null) {
-      var error = part.error();
-      var cause = error.getCause() instanceof Exception original ? original : error;
-      SerializationUtils.deserializationException(headers, error.getData(), cause, error.isKey());
-    }
-  }
-
-  private static void failIfUnreadable(RawPartsHeader parts, Headers headers) {
-    failIfUnreadable(parts.rawValue, headers);
-    failIfUnreadable(parts.rawKey, headers);
-  }
-
-  /** Fails the way Spring does for its own {@code ErrorHandlingDeserializer}. */
-  private static void failIfUnreadable(RawPartsHeader.@Nullable Part part, Headers headers) {
-    if (part != null && part.error() != null) {
-      var error = part.error();
-      var others = new RecordHeaders(headers.toArray());
-      others.remove(
-          error.isKey()
-              ? KafkaUtils.KEY_DESERIALIZER_EXCEPTION_HEADER
-              : KafkaUtils.VALUE_DESERIALIZER_EXCEPTION_HEADER);
-      error.setHeaders(others);
-      throw error;
-    }
   }
 }
