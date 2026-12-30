@@ -47,8 +47,10 @@ final class RawPartsHeader implements Header {
 
   /**
    * Removes the raw parts from a record. Kafka calls no deserializer if key and value are both
-   * null, so nothing is attached then and the raw parts are made here. Kafka's own records always
-   * have a timestamp type, but one made with the short constructor doesn't.
+   * null, so nothing is attached then and the raw parts are made here. Kafka's own records have a
+   * timestamp type, but one made with the short constructor doesn't. Neither does an event in the
+   * message format from before Kafka 0.10. If such an event has no key and no value, the two look
+   * the same, and it is refused too.
    *
    * @return null if the raw parts are missing, which happens when a {@code RecordInterceptor}
    *     returns another record without the headers

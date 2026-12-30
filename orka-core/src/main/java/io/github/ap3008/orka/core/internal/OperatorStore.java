@@ -127,8 +127,9 @@ public interface OperatorStore {
 
   /**
    * Wipes the contents of every event, of any group and topic, that was skipped at least this long
-   * ago: key, key hash, value, headers, timestamp and error text. Its position stays, so that it
-   * never runs again, and so does the record of who skipped it, why and when (ADR 0005).
+   * ago: key, key hash, value, headers, timestamp and its type, leader epoch and error text. Its
+   * position stays, so that it never runs again, and so does the record of who skipped it, why and
+   * when (ADR 0005).
    *
    * <p>Like {@link #retryAll} it uses several transactions, and repeating it is harmless. It leaves
    * out events that another call is wiping right now.

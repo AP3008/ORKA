@@ -342,7 +342,8 @@ class PartitionOwnerTest {
   }
 
   private static RawEvent event(long position, String key) {
-    return new RawEvent(position, 0, key == null ? null : key.getBytes(UTF_8), null, List.of());
+    return new RawEvent(
+        position, 0, "CreateTime", null, key == null ? null : key.getBytes(UTF_8), null, List.of());
   }
 
   private void saveProgress(long position) {

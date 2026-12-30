@@ -88,7 +88,13 @@ class AppSettingsTest {
       store.takeOver(partition, epoch, 0);
       for (int days : new int[] {4, 6, 8}) {
         var key = new byte[] {(byte) days};
-        store.hold(partition, epoch, key, new RawEvent(days, 0, key, key, List.of()), "boom", null);
+        store.hold(
+            partition,
+            epoch,
+            key,
+            new RawEvent(days, 0, "CreateTime", null, key, key, List.of()),
+            "boom",
+            null);
         store.skip(partition, key, days, "Ada", "bad data");
       }
       await().until(() -> cleanUps() == 1);

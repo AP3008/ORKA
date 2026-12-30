@@ -101,7 +101,13 @@ class SkippedRetentionSettingsTest {
 
   private void skip(long position) {
     var key = new byte[] {(byte) position};
-    store.hold(PARTITION, epoch, key, new RawEvent(position, 0, key, key, List.of()), "boom", null);
+    store.hold(
+        PARTITION,
+        epoch,
+        key,
+        new RawEvent(position, 0, "CreateTime", null, key, key, List.of()),
+        "boom",
+        null);
     store.skip(PARTITION, key, position, "Ada", "bad data");
   }
 

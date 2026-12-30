@@ -48,8 +48,9 @@ class StoreRaceTest {
 
   private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 0);
   private static final byte[] SAM = {1};
-  private static final RawEvent EVENT = new RawEvent(1, 0, SAM, SAM, List.of());
-  private static final RawEvent NEXT_EVENT = new RawEvent(2, 0, SAM, SAM, List.of());
+  private static final RawEvent EVENT = new RawEvent(1, 0, "CreateTime", null, SAM, SAM, List.of());
+  private static final RawEvent NEXT_EVENT =
+      new RawEvent(2, 0, "CreateTime", null, SAM, SAM, List.of());
   private static final Duration LEASE = Duration.ofSeconds(30);
   private static final UnaryOperator<String> REAL = UnaryOperator.identity();
   private static final UnaryOperator<String> CLAIM_NOT_LOCKED = lock("orka.partition_claim", "");
@@ -354,7 +355,7 @@ class StoreRaceTest {
     byte[] priya = {2};
     var store = new PostgresHoldStore(database);
     store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
-    var priyasEvent = new RawEvent(3, 0, priya, priya, List.of());
+    var priyasEvent = new RawEvent(3, 0, "CreateTime", null, priya, priya, List.of());
     store.hold(PARTITION, epoch, priya, priyasEvent, "", Duration.ZERO);
 
     var claimed =
@@ -481,7 +482,7 @@ class StoreRaceTest {
     byte[] priya = {2};
     var store = new PostgresHoldStore(database);
     store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
-    var priyasEvent = new RawEvent(3, 0, priya, priya, List.of());
+    var priyasEvent = new RawEvent(3, 0, "CreateTime", null, priya, priya, List.of());
     store.hold(PARTITION, epoch, priya, priyasEvent, "", Duration.ZERO);
     var replaying = new Interceptor();
     replaying.sql = sql;

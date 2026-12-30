@@ -209,6 +209,8 @@ final class OrderedRetryListener<K, V>
     return new RawEvent(
         record.offset(),
         record.timestamp(),
+        record.timestampType().name,
+        record.leaderEpoch().orElse(null),
         bytes(parts.rawKey),
         bytes(parts.rawValue),
         parts.headers.stream()

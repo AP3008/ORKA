@@ -106,7 +106,12 @@ class RetryWorkersSettingsTest {
     for (int i = 0; i < KEYS; i++) {
       var key = ("customer " + i).getBytes(UTF_8);
       store.hold(
-          PARTITION, epoch, key, new RawEvent(i, 0, key, key, List.of()), "boom", Duration.ZERO);
+          PARTITION,
+          epoch,
+          key,
+          new RawEvent(i, 0, "CreateTime", null, key, key, List.of()),
+          "boom",
+          Duration.ZERO);
     }
   }
 

@@ -51,7 +51,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
             PARTITION,
             epoch,
             new byte[] {1},
-            new RawEvent(1, -1, key, new byte[0], List.of()),
+            new RawEvent(1, -1, "CreateTime", null, key, new byte[0], List.of()),
             "",
             Duration.ofSeconds(1));
 
@@ -65,7 +65,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
   @ValueSource(longs = {-1, Long.MAX_VALUE})
   void g1EventWithAnyTimestampIsHeldUnchanged(long timestamp) {
     long epoch = store().raiseEpoch(PARTITION);
-    var event = new RawEvent(1, timestamp, null, null, List.of());
+    var event = new RawEvent(1, timestamp, "CreateTime", null, null, null, List.of());
 
     store().hold(PARTITION, epoch, new byte[] {1}, event, "", Duration.ofSeconds(1));
 
@@ -88,7 +88,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
           statements.add(sql);
           return sql;
         };
-    var event = new RawEvent(1, 0, null, null, List.of());
+    var event = new RawEvent(1, 0, "CreateTime", null, null, null, List.of());
 
     var count =
         new PostgresHoldStore(recorder.over(database))

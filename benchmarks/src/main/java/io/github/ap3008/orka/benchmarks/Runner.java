@@ -3,7 +3,6 @@ package io.github.ap3008.orka.benchmarks;
 import io.github.ap3008.orka.demo.DemoApplication;
 import io.github.ap3008.orka.demo.Failures;
 import io.github.ap3008.orka.demo.RunLog;
-import io.github.ap3008.orka.demo.Traffic;
 import io.github.ap3008.orka.demo.TrafficGenerator;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -14,11 +13,15 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.core.KafkaAdmin;
+import org.springframework.kafka.listener.SeekUtils;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -52,11 +55,12 @@ final class Runner {
               "spring.datasource.username", postgres.getUsername(),
               "spring.datasource.password", postgres.getPassword());
       var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()));
-      try (var app = start(measurement, connections, applicationSettings(setup, settings))) {
-        var outcome = measure(app, measurement, settings);
+      var arguments = applicationSettings(setup, settings);
+      try (var app = start(DemoApplication.class, measurement, connections, arguments)) {
+        var outcome = measure(app, setup, measurement, settings);
         return new Run(
             Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
-            settingsOf(app, connections.keySet()),
+            settingsOf(app, setup, connections.keySet()),
             postgresSettings(postgres),
             outcome);
       }
@@ -69,28 +73,47 @@ final class Runner {
     return postgres;
   }
 
-  /** What the runner sets in the demo app. Only {@code demo.setup} differs between the setups. */
+  /**
+   * What the runner sets in the demo app. Only {@code demo.setup} and the setup's own retry
+   * settings differ between the setups. The demo's own file has the rest of those.
+   */
   static Map<String, String> applicationSettings(Setup setup, Settings settings) {
-    return Map.of(
-        "demo.setup", setup.demoSetup,
-        "demo.partitions", "" + settings.partitions(),
-        "demo.instance-id", "benchmark",
-        "spring.kafka.listener.concurrency", "" + settings.consumerThreads(),
-        "spring.datasource.hikari.maximum-pool-size", "" + settings.connectionPool());
+    var application = new TreeMap<String, String>();
+    application.put("demo.setup", setup.demoSetup);
+    application.put("demo.partitions", "" + settings.partitions());
+    application.put("demo.instance-id", "benchmark");
+    application.put("spring.kafka.listener.concurrency", "" + settings.consumerThreads());
+    application.put("spring.datasource.hikari.maximum-pool-size", "" + settings.connectionPool());
+    if (setup == Setup.B_GROWING) {
+      application.put("demo.blocking-retry.multiplier", "2");
+    }
+    if (setup == Setup.D) {
+      application.put(
+          "demo.retry-topic.attempts", "" + attemptsToOutlast(settings.failureSeconds()));
+    }
+    return application;
+  }
+
+  /** The waits of 8 attempts add up to 123 seconds, and every further attempt adds 60. */
+  private static int attemptsToOutlast(int failureSeconds) {
+    return 8 + Math.max(0, Math.ceilDiv(failureSeconds - 123, 60));
   }
 
   /**
-   * Starts the demo app without this shell's environment variables, which could change a setting
-   * without a trace in the result.
+   * Starts an app, which is the demo app except in a test, without this shell's environment
+   * variables, which could change a setting without a trace in the result.
    */
-  private static ConfigurableApplicationContext start(
-      Measurement measurement, Map<String, String> connections, Map<String, String> settings) {
+  static ConfigurableApplicationContext start(
+      Class<?> application,
+      Measurement measurement,
+      Map<String, String> connections,
+      Map<String, String> settings) {
     var arguments =
         Stream.of(connections, settings)
             .flatMap(map -> map.entrySet().stream())
             .map(entry -> "--" + entry.getKey() + "=" + entry.getValue())
             .toArray(String[]::new);
-    return new SpringApplicationBuilder(DemoApplication.class)
+    return new SpringApplicationBuilder(application)
         .initializers(context -> {
           context.getEnvironment().getPropertySources().remove("systemEnvironment");
           ((GenericApplicationContext) context)
@@ -104,7 +127,7 @@ final class Runner {
   }
 
   private static Outcome measure(
-      ConfigurableApplicationContext app, Measurement measurement, Settings settings)
+      ConfigurableApplicationContext app, Setup setup, Measurement measurement, Settings settings)
       throws InterruptedException {
     var listeners = app.getBean(KafkaListenerEndpointRegistry.class);
     if (!await(START_LIMIT, () -> haveAllPartitions(listeners, settings.partitions()))) {
@@ -124,18 +147,42 @@ final class Runner {
               Duration.ofSeconds(settings.failureDelaySeconds()));
     }
     Schedule.send(
-        new Traffic(
-            settings.customers(), settings.eventsPerSecond(), settings.traffic(), settings.seed()),
+        settings.traffic(),
         start,
         InstantSource.system(),
         Thread::sleep,
         measurement,
         app.getBean(TrafficGenerator.class)::send);
 
-    var finished =
-        await(
-            Duration.ofSeconds(settings.drainLimitSeconds()), () -> measurement.unfinished() == 0);
-    return measurement.outcome(!finished);
+    var drainLimit = Duration.ofSeconds(settings.drainLimitSeconds());
+    try (var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
+      var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
+      var finished =
+          await(
+              drainLimit,
+              () ->
+                  measurement.unfinished() == 0
+                      || (setup.waitsInPartition && progress(admin, group) == measurement.sent()));
+      return measurement.outcome(!finished);
+    }
+  }
+
+  /**
+   * How many events the group is done with. Spring moves progress past an event only after its last
+   * run, so once this is as many as were sent, no event is still to run. An event that never
+   * reached Kafka isn't in it, so then the runner waits until it gives up.
+   */
+  private static long progress(Admin admin, String group) {
+    return admin
+        .listConsumerGroupOffsets(group)
+        .partitionsToOffsetAndMetadata()
+        .toCompletionStage()
+        .toCompletableFuture()
+        .join()
+        .values()
+        .stream()
+        .mapToLong(OffsetAndMetadata::offset)
+        .sum();
   }
 
   private static boolean haveAllPartitions(KafkaListenerEndpointRegistry listeners, int count) {
@@ -157,16 +204,21 @@ final class Runner {
 
   /**
    * The values that the app really uses, for everything that the runner or the demo's own file
-   * sets. Leaves out the connections, which belong to this machine.
+   * sets. Leaves out the connections, which belong to this machine, and the retry settings of other
+   * setups. C sets nothing, so its entry is the constant that Spring's default error handler uses.
    */
-  private static Map<String, String> settingsOf(
-      ConfigurableApplicationContext app, Set<String> connections) {
+  static Map<String, String> settingsOf(
+      ConfigurableApplicationContext app, Setup setup, Set<String> connections) {
     var environment = app.getEnvironment();
     var settings = new TreeMap<String, String>();
+    if (setup == Setup.C) {
+      settings.put("SeekUtils.DEFAULT_BACK_OFF", SeekUtils.DEFAULT_BACK_OFF.toString());
+    }
+    var names = "demo\\.([^.]+|%s\\..+)|(spring|orka)\\..+".formatted(setup.demoSetup);
     for (var source : environment.getPropertySources()) {
       if (source instanceof EnumerablePropertySource<?> properties) {
         for (var name : properties.getPropertyNames()) {
-          if (name.matches("(demo|spring|orka)\\..*")
+          if (name.matches(names)
               && !connections.contains(name)
               && !name.equals("spring.application.pid")) {
             settings.put(name, environment.getProperty(name));

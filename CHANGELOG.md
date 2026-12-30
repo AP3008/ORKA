@@ -13,7 +13,7 @@ What changed for users in each version. ORKA uses [semantic versioning](https://
 - Editors can complete `orka.migrate` and `orka.skipped-retention` in `application.yml`.
 - Retries run on 4 threads per listener and instance by default (`workers`), beside the consumer threads. So the method must be safe to run on several threads at once, for different keys, even with a `concurrency` of 1. The same goes for a deserializer that you give Spring as one instance. Deserializers given as a class or a supplier are created per thread.
 - Retries stop while the listener is stopped or paused. When the app stops, running retries get about 9 s to finish, so that the app can stop within 10 s. A method that is still running then is interrupted, and its event runs again later.
-- A retried event looks the same to the method as the first time, with two exceptions: `timestampType()` and the header `KafkaHeaders.TIMESTAMP_TYPE` always say `CREATE_TIME`, also on a topic with `message.timestamp.type=LogAppendTime`, and `leaderEpoch()` is empty.
+- A retried event looks the same to the method as the first time.
 - The method doesn't get the Kafka `Consumer` in the header `KafkaHeaders.CONSUMER`, neither on the first run nor on a retry.
 - A `RecordInterceptor` doesn't run on retries. ORKA logs a warning at startup if a listener has one.
 - If ORKA can't hold an event, for example because PostgreSQL is down or the partition already holds as many events as it may (`maxHeldPerPartition`, 10,000 by default), it stops that partition and offers the event again every second. No event is lost. Other partitions on the same consumer thread may have to wait too.
@@ -24,4 +24,4 @@ What changed for users in each version. ORKA uses [semantic versioning](https://
 - ORKA creates its tables in the app's PostgreSQL when an app with an `@OrderedRetry` method starts. They live in their own schema, `orka`, and the app's own Flyway migrations are not touched. PostgreSQL 15 or newer is required.
 - Moving a consumer group's progress back runs its events again in order, including those that ORKA had held and handled. Keys that are on hold stay on hold, and their held events run after the older ones. When the app starts, held events that are already due can run once more before ORKA notices that progress was moved back. They then run again in their place. Stop the app before you reset the group. While a partition catches up, the limit on held events doesn't apply to it, so it can hold as many more as there are events to run again. Clear held events or check the space in your database before a large reset.
 - `@OrkaDataSource` marks the `DataSource` that ORKA uses, for apps with more than one.
-- With `orka.migrate=false`, ORKA creates nothing and only checks that its tables exist.
+- With `orka.migrate=false`, ORKA creates nothing and only checks that its tables exist and are new enough.

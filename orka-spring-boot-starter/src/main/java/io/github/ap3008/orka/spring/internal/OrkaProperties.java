@@ -9,9 +9,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * tags.
  *
  * @param migrate Whether ORKA creates and updates its tables when the application starts. They live
- *     in a schema of their own, 'orka'. If false, ORKA only checks that they are there, and you
- *     create them with the SQL files in ORKA's jar. Use that if the application's database user may
- *     not create tables.
+ *     in a schema of their own, 'orka'. If false, ORKA only checks that they are there and new
+ *     enough, and you create and update them with the SQL files in ORKA's jar. Use that if the
+ *     application's database user may not create tables.
  * @param skippedRetention How long ORKA keeps the contents of an event after an operator has
  *     skipped it. Above 0, and at most 36500 days. Until then, a skip that was a mistake can be
  *     undone by hand. Afterwards the key, the value, the headers and the error text are wiped

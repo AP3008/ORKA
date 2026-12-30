@@ -337,7 +337,14 @@ class HoldLimitTest {
       arrivals.add(arrival);
     }
     var event =
-        new RawEvent(position, 0, key == null ? null : key.getBytes(UTF_8), null, List.of());
+        new RawEvent(
+            position,
+            0,
+            "CreateTime",
+            null,
+            key == null ? null : key.getBytes(UTF_8),
+            null,
+            List.of());
     owner.arrived(event, () -> run(event));
   }
 

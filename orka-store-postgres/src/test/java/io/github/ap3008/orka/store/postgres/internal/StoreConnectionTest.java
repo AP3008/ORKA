@@ -143,7 +143,7 @@ class StoreConnectionTest {
         PARTITION,
         epoch,
         SAM,
-        new RawEvent(1, 0, SAM, SAM, List.of()),
+        new RawEvent(1, 0, "CreateTime", null, SAM, SAM, List.of()),
         error,
         Duration.ofSeconds(1));
   }

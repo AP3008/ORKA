@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * What a worker needs from every {@link LeaseStore}. Extend it and supply both halves of one store,
@@ -46,8 +48,8 @@ public abstract class LeaseStoreContract {
   protected abstract Optional<HeldEvent> heldEvent(GroupPartition partition, long position);
 
   /**
-   * Whether an event is still stored at a position, but without its key, key hash, value, headers
-   * and error text.
+   * Whether an event is still stored at a position, but without its key, key hash, value, headers,
+   * timestamp and its type, leader epoch and error text.
    */
   protected abstract boolean isWiped(GroupPartition partition, long position);
 
@@ -59,12 +61,15 @@ public abstract class LeaseStoreContract {
     epoch = holds().raiseEpoch(PARTITION);
   }
 
-  @Test
-  void g2ClaimReturnsTheOldestHeldEventUnchanged() {
+  @ParameterizedTest
+  @CsvSource({"LogAppendTime, 0", "NoTimestampType,"})
+  void g2ClaimReturnsTheOldestHeldEventUnchanged(String timestampType, Integer leaderEpoch) {
     var event =
         new RawEvent(
             5,
             1234,
+            timestampType,
+            leaderEpoch,
             new byte[] {0, -1},
             new byte[] {7},
             List.of(new Header("b", new byte[] {1}), new Header("a", null)));
@@ -77,6 +82,8 @@ public abstract class LeaseStoreContract {
     assertArrayEquals(SAM, lease.keyHash());
     assertEquals(5, lease.event().position());
     assertEquals(1234, lease.event().timestamp());
+    assertEquals(timestampType, lease.event().timestampType());
+    assertEquals(leaderEpoch, lease.event().leaderEpoch());
     assertArrayEquals(new byte[] {0, -1}, lease.event().key());
     assertArrayEquals(new byte[] {7}, lease.event().value());
     assertEquals(List.of("b", "a"), lease.event().headers().stream().map(Header::name).toList());
@@ -435,6 +442,6 @@ public abstract class LeaseStoreContract {
   }
 
   private static RawEvent event(long position) {
-    return new RawEvent(position, 0, new byte[] {9}, new byte[] {9}, List.of());
+    return new RawEvent(position, 0, "CreateTime", 3, new byte[] {9}, new byte[] {9}, List.of());
   }
 }
