@@ -11,3 +11,5 @@ benchmarks/results/
 .idea/
 *.iml
 .vscode/
+
+.claude/
