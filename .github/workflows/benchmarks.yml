@@ -1,8 +1,6 @@
 name: benchmarks
 
 on:
-  push:
-    branches: [feat/ada-101-first-comparison]
   workflow_dispatch:
     inputs:
       scenario:
