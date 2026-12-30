@@ -2,6 +2,7 @@ docs/SPEC.md
 
 .gradle/
 build/
+benchmarks/results/
 
 .worktrees/
 .claude/settings.local.json

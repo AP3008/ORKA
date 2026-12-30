@@ -1,3 +1,27 @@
+plugins {
+    application
+}
+
+application {
+    mainClass = "io.github.ap3008.orka.benchmarks.Benchmark"
+}
+
 dependencies {
     implementation(project(":demo"))
+    implementation(platform(libs.spring.boot.dependencies))
+    implementation(libs.hdrhistogram)
+    implementation(libs.spring.boot.starter.jackson)
+    implementation(libs.spring.boot.starter.kafka)
+    implementation(libs.testcontainers.kafka)
+    implementation(libs.testcontainers.postgresql)
+}
+
+val orkaVersion = "orka.version" to project.version
+
+tasks.named<JavaExec>("run") {
+    systemProperties(orkaVersion)
+}
+
+tasks.test {
+    systemProperties(orkaVersion)
 }
