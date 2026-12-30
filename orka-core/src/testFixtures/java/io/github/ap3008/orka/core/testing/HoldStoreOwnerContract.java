@@ -181,6 +181,28 @@ public abstract class HoldStoreOwnerContract {
   }
 
   @Test
+  void g1OnlyHeldEventsOfThePartitionAreCounted() {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    assertCount(0, false, epoch, SAM, 1);
+    store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
+    store().append(PARTITION, epoch, SAM, event(2));
+    store().hold(PARTITION, epoch, PRIYA, event(3), ERROR, null);
+    var other = new GroupPartition("payments", "transfers", 1);
+    store().hold(other, store().takeOver(other, 0).epoch(), SAM, event(4), ERROR, RETRY);
+
+    assertCount(3, true, epoch, SAM, 4);
+    assertCount(3, false, epoch, SAM, 2);
+    finish(PARTITION, 1);
+    assertCount(2, true, epoch, SAM, 4);
+    finish(PARTITION, 2);
+    assertCount(1, false, epoch, SAM, 4);
+
+    assertEquals(1, store().takeOver(PARTITION, 3).heldEvents());
+    assertEquals(1, store().takeOver(PARTITION, 9).heldEvents());
+    assertLost(() -> store().count(PARTITION, epoch, SAM, event(4)));
+  }
+
+  @Test
   void g1StoringDeletesOnlyFinishedEventsBeforeIt() {
     long epoch = store().takeOver(PARTITION, 0).epoch();
     for (long position : new long[] {1, 2, 3, 6}) {
@@ -219,6 +241,13 @@ public abstract class HoldStoreOwnerContract {
     }
     assertTrue(store().append(PARTITION, epoch, SAM, event(2)));
     assertStored(1L, 2L);
+  }
+
+  private void assertCount(
+      int heldEvents, boolean wouldAppend, long epoch, byte[] keyHash, long position) {
+    assertEquals(
+        new HoldStore.Count(heldEvents, wouldAppend),
+        store().count(PARTITION, epoch, keyHash, event(position)));
   }
 
   private static void assertLost(Executable call) {

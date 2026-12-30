@@ -88,6 +88,7 @@ class StoreRaceTest {
     assertTrue(takeover.waited());
     assertArrayEquals(SAM, takeover.result().heldKeys().get(0));
     assertEquals(Set.of(1L), takeover.result().storedPositions());
+    assertEquals(1, takeover.result().heldEvents());
   }
 
   @Test
@@ -107,6 +108,14 @@ class StoreRaceTest {
 
     assertTrue(stored.waited());
     assertTrue(stored.result());
+  }
+
+  @Test
+  void g1CountWaitsForAHoldThatCommitsLate() throws Exception {
+    var count = duringAHold(REAL, store -> store.count(PARTITION, epoch, SAM, EVENT));
+
+    assertTrue(count.waited());
+    assertEquals(new HoldStore.Count(1, false), count.result());
   }
 
   @Test

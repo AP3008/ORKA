@@ -135,8 +135,9 @@ class PostgresWorkerTest {
   @MethodSource("messages")
   void g1FailureWithAnyMessageIsStoredByTheOwnerAndByAWorker(String message) throws Exception {
     var failure = new IOException(message);
-    var atOnce = new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100);
-    var owner = PartitionOwner.takeOver(store, PARTITION, 0, saved -> {}, atOnce);
+    var atOnce = new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100, 10_000);
+    var owner =
+        PartitionOwner.takeOver(store, PARTITION, 0, saved -> {}, atOnce, (full, held) -> {});
 
     owner.arrived(
         event(1),
@@ -173,7 +174,7 @@ class PostgresWorkerTest {
         "transfers",
         (partition, event) -> handler.handle(event),
         TIMING,
-        new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(1), 100));
+        new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(1), 100, 10_000));
   }
 
   private long holdTwoEvents() {
