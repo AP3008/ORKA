@@ -152,7 +152,7 @@ public final class PartitionOwner {
    * this returns. Progress must not be saved past the event before that.
    *
    * @throws FallbackException if progress or the store fails, or the event must be held and the
-   *     partition is at its limit; offer the same event again
+   *     partition is at its limit and not replaying; offer the same event again
    * @throws PartitionLostException if another owner has taken over; this call stored nothing
    */
   public void arrived(RawEvent event, Handler handler) {
@@ -234,8 +234,12 @@ public final class PartitionOwner {
     return count.wouldAppend();
   }
 
+  /**
+   * During a replay nothing is refused. Workers wait until it is over, so a full partition could
+   * never make room and would stop for good (ADR 0010).
+   */
   private void refuseIfFull(RawEvent event) {
-    if (heldEvents >= settings.maxHeldPerPartition()) {
+    if (replayUntil == null && heldEvents >= settings.maxHeldPerPartition()) {
       throw new FallbackException(
           "Could not hold the event at position "
               + event.position()
