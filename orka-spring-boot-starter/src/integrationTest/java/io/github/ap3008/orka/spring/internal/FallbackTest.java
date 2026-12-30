@@ -183,7 +183,7 @@ class FallbackTest {
     assertThat(app.runs).extracting(run -> run.event().number()).doesNotContain(7L);
     var offers = app.runs.stream().filter(run -> run.event().number() == 6).toList();
     assertThat(Duration.between(offers.getFirst().start(), offers.get(1).start()))
-        .isGreaterThanOrEqualTo(Duration.ofSeconds(1));
+        .isBetween(Duration.ofSeconds(1), Duration.ofSeconds(4));
     var sam = operations.list(topic, topic, false, null, 1).getFirst();
     assertThat(sam.heldEvents()).isEqualTo(5);
     app.samFails = false;
@@ -255,12 +255,7 @@ class FallbackTest {
       var id = POSTGRES.getContainerId();
       docker.pauseContainerCmd(id).exec();
       try {
-        await()
-            .atMost(Duration.ofSeconds(9))
-            .until(() ->
-                output
-                    .getAll()
-                    .contains("ORKA could not finish the event at position 1 of " + topic));
+        awaitFallback(output, 1);
         assertThat(app.runs).hasSize(2);
       } finally {
         docker.unpauseContainerCmd(id).exec();
@@ -288,7 +283,7 @@ class FallbackTest {
 
   private void awaitFallback(CapturedOutput output, int position) {
     await()
-        .atMost(TIMEOUT)
+        .atMost(Duration.ofSeconds(9))
         .until(() ->
             output
                 .getAll()

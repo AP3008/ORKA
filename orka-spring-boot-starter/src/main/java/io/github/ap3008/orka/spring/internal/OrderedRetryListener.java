@@ -242,8 +242,7 @@ final class OrderedRetryListener<K, V>
   public void onPartitionsRevoked(@Nullable Collection<TopicPartition> partitions) {
     super.onPartitionsRevoked(partitions);
     if (partitions != null) {
-      owners.get().keySet().removeAll(partitions);
-      fallback.clearThreadStateFor(partitions);
+      forget(partitions);
     }
   }
 
@@ -254,8 +253,12 @@ final class OrderedRetryListener<K, V>
   @Override
   public void onPartitionsAssigned(
       Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
-    owners.get().keySet().removeAll(assignments.keySet());
-    fallback.clearThreadStateFor(assignments.keySet());
+    forget(assignments.keySet());
     super.onPartitionsAssigned(assignments, callback);
+  }
+
+  private void forget(Collection<TopicPartition> partitions) {
+    owners.get().keySet().removeAll(partitions);
+    fallback.clearThreadStateFor(partitions);
   }
 }
