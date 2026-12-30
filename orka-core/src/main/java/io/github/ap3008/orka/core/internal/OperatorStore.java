@@ -30,6 +30,9 @@ public interface OperatorStore {
    * A key on hold and its oldest held event. It contains a customer's key and an error text, which
    * may contain customer data too, so never log it. That includes its {@code toString}.
    *
+   * <p>A replay can put an older event in front of the one that failed. The key then still waits or
+   * needs attention as before, but its oldest event has no attempts and no error yet.
+   *
    * @param keyHash identifies the key in its partition, also for an event without a key
    * @param key null for an event without a key, which is alone in its hold (ADR 0003)
    * @param heldEvents how many events are held for the key
@@ -75,6 +78,9 @@ public interface OperatorStore {
    * Makes a held key due now, also if it needs attention, and sets the attempts of its oldest held
    * event back to 0. The error of the last failure stays. A key that is already due keeps its place
    * among the due keys.
+   *
+   * <p>While the partition is replaying, the key becomes due too, but no worker claims it before
+   * the replay is over.
    *
    * <p>A live lease is never taken away. An expired one is lost, so the result of a worker that
    * still has it is not recorded and can't undo this. As after any lost lease, that worker's event

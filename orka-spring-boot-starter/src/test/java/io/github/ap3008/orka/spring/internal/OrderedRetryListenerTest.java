@@ -6,11 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.github.ap3008.orka.core.internal.FallbackException;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import java.nio.ByteBuffer;
@@ -21,6 +25,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.apache.kafka.clients.consumer.CommitFailedException;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -34,6 +39,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
@@ -56,8 +63,9 @@ class OrderedRetryListenerTest {
 
   @BeforeEach
   void nothingIsHeld() {
-    when(store.takeOver(any(), anyLong()))
-        .thenReturn(new HoldStore.Takeover(1, List.of(), Set.of(), 0));
+    when(store.raiseEpoch(any())).thenReturn(1L);
+    when(store.takeOver(any(), anyLong(), anyLong()))
+        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null));
   }
 
   /** A {@code RecordInterceptor} that looks at failures can still read both. */
@@ -90,7 +98,7 @@ class OrderedRetryListenerTest {
   /**
    * G5: skipping and detecting replays both depend on the position (ADR 0009). It is the saved
    * progress on a compacted topic, and the first event if nothing is saved or the application moved
-   * the consumer back.
+   * the consumer back. It is read only once no earlier owner can store events any more.
    */
   @ParameterizedTest
   @CsvSource({"100, 100, 100", "100, 105, 100", "100, 50, 50", ", 7, 7"})
@@ -102,7 +110,33 @@ class OrderedRetryListenerTest {
 
     deliver(first);
 
-    verify(store).takeOver(new GroupPartition("group", "payments", 0), expected);
+    var partition = new GroupPartition("group", "payments", 0);
+    var inOrder = inOrder(store, consumer);
+    inOrder.verify(store).raiseEpoch(partition);
+    inOrder.verify(consumer).committed(Set.of(PARTITION));
+    inOrder.verify(store).takeOver(partition, 1, expected);
+  }
+
+  /**
+   * G4, G5: an instance fetched event 5, froze and lost the partition. Its old position must not
+   * look like a replay, which nobody would end (ADR 0009).
+   */
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(longs = 10)
+  void doesNotTakeOverFromAnEventThatKafkaRefusesToSave(@Nullable Long saved) {
+    when(consumer.committed(Set.of(PARTITION)))
+        .thenReturn(
+            Collections.singletonMap(
+                PARTITION, saved == null ? null : new OffsetAndMetadata(saved)));
+    doThrow(new CommitFailedException())
+        .when(consumer)
+        .commitSync(Map.of(PARTITION, new OffsetAndMetadata(5)));
+
+    assertThrows(FallbackException.class, () -> deliver(5));
+
+    verify(store, never()).takeOver(any(), anyLong(), anyLong());
+    assertEquals(0, handled.get());
   }
 
   /** G2: a thread that hasn't noticed that it lost its partition may still use its own owner. */
@@ -114,7 +148,7 @@ class OrderedRetryListenerTest {
     otherThread.join();
     deliver(1);
 
-    verify(store, times(2)).takeOver(any(), anyLong());
+    verify(store, times(2)).takeOver(any(), anyLong(), anyLong());
   }
 
   /** G2: the application's rebalance listener can throw, and then only one of the two is called. */
@@ -126,7 +160,7 @@ class OrderedRetryListenerTest {
     seekAware().onPartitionsAssigned(Map.of(PARTITION, 2L), null);
     deliver(2);
 
-    verify(store, times(3)).takeOver(any(), anyLong());
+    verify(store, times(3)).takeOver(any(), anyLong(), anyLong());
   }
 
   /** G1: held without its raw parts, the event would lose its key and value. */

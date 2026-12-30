@@ -4,14 +4,27 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 
 ## How it works
 
-- **Detecting it:** progress is saved before every stored event (ADR 0008), so a stored event past the saved progress can only mean that someone moved it back. No extra bookkeeping is needed.
+- **Detecting it:** a new owner first raises the partition's epoch, and only then reads the saved progress. Every earlier store call has taken effect by then or never will, and each one saved progress before it stored its event (ADR 0008). So an event stored past that progress can only mean that someone moved progress back. No extra bookkeeping is needed.
 - **Forgetting:** handled events at or after the new progress are deleted so they run again. Skipped events stay skipped.
-- **Pausing:** the partition is marked as replaying up to its highest stored event. Until the owner passes that point, workers claim none of its keys, and a retry that finishes in that time is not recorded as handled. Otherwise a held event could run before the older events being replayed.
-- **Ending:** the owner clears the mark when it passes that point, or when it takes over a partition whose progress is already past it.
+- **Pausing:** the partition is marked as replaying up to its highest stored event. Until the owner passes that point, workers claim none of its keys. Otherwise a held event could run before the older events being replayed.
+- **Taking leases away:** the takeover also ends every lease of the partition. A retry that was running then is not recorded, even if it reports back after the replay is over, and its event runs again in its place.
+- **Ending:** when the owner has processed the event at or past that point, it saves progress up to that event, and then clears the mark. A new owner also clears it if the progress is already past it.
+
+## Why these steps
+
+- **Progress is read after the epoch is raised.** At first both were one step, with progress read before it. An instance could read it, freeze, and take over with the old value after the real owner had moved on. The mark it set was never cleared, because the real owner makes no store call for healthy events. Random runs found this.
+- **An event before the saved progress must be saved as progress first.** Kafka can deliver from an earlier position than the saved one, if the app moved the consumer back. But an instance that froze also still has old events in memory. So the starter saves the event's position before it takes over from it, also if the group has no saved progress yet. Kafka refuses that from a consumer that has lost its partition. Tested on Kafka 4.4.0 with both group protocols.
+- **Progress is saved before the mark is cleared.** This proves that the instance still has the partition, so one that lost it can't end the real owner's replay. It also puts progress at the highest stored event, so another takeover can't find the same replay again.
+- **Leases are taken away, instead of only checking the mark when a result arrives.** A retry can finish during the replay and report back after it ended. The mark is gone by then, and its event would be recorded as handled although older events ran after it.
+- **The keys are locked.** Workers don't lock `partition_claim` (ADR 0008). So a takeover that finds a replay locks the partition's `held_key` rows after it has set the mark, always in the same order, and changes `held_event` only then. A worker that claims a key looks at the mark again after it has locked the key. Both orders of each race are forced in `StoreRaceTest`, together with versions that leave the lock or the second look out.
 
 ## Consequences
 
-- Every held event costs one extra progress save in Kafka. Healthy events cost nothing.
+- Every held event costs one extra progress save in Kafka, and so does the end of a replay. Healthy events cost nothing.
 - Deleting and recreating a topic while events are held is not supported. Drain the holds first.
-- In a throwaway simulation, 3,000 random runs with crashes and replays lost nothing and reordered nothing. One run left a key paused, which led to the second ending rule. That rule has not been simulated.
-- Workers don't lock `partition_claim` (ADR 0008). So a takeover that starts a replay must lock the partition's `held_key` rows after marking it as replaying, and a worker must check the mark after locking its `held_key` row. This order has been reasoned through, not tested yet.
+- Moving progress back to exactly the highest stored event looks like a crash. If that event was handled, it is skipped, and the later ones run again.
+- An app that moves its consumer back while it already owns the partition causes no takeover, so ORKA doesn't notice the replay, and events it has handled can be left out.
+- In the starter, a partition is taken over when its first event arrives. A mark that a new owner has to clear stays until then.
+- Workers start before that first event arrives. So held events that are due can run once more before the replay is noticed, possibly several of a key, in order. They then run again in their place.
+- If the highest stored event never arrives again, for example because the topic is compacted, the next event after it ends the replay. Until one arrives, the held keys of that partition stay paused.
+- The randomized test moves progress back too, and lets instances wake up with old progress and old events.

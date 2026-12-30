@@ -15,11 +15,26 @@ class InterceptedStore implements HoldStore, LeaseStore {
   }
 
   @Override
-  public Takeover takeOver(GroupPartition partition, long savedProgress) {
+  public long raiseEpoch(GroupPartition partition) {
     before.run();
-    var takeover = store.takeOver(partition, savedProgress);
+    long epoch = store.raiseEpoch(partition);
+    after.run();
+    return epoch;
+  }
+
+  @Override
+  public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
+    before.run();
+    var takeover = store.takeOver(partition, epoch, savedProgress);
     after.run();
     return takeover;
+  }
+
+  @Override
+  public void endReplay(GroupPartition partition, long epoch) {
+    before.run();
+    store.endReplay(partition, epoch);
+    after.run();
   }
 
   @Override

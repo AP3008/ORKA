@@ -53,7 +53,7 @@ class StoreConnectionTest {
       statement.execute("set default_transaction_isolation = 'repeatable read'");
     }
     pool.pooled = connection;
-    epoch = store.takeOver(PARTITION, 0).epoch();
+    epoch = store.raiseEpoch(PARTITION);
   }
 
   @AfterEach
@@ -97,7 +97,7 @@ class StoreConnectionTest {
     holdRefusedByPostgres();
 
     assertReturnedAsItWas(true);
-    assertEquals(List.of(), store.takeOver(PARTITION, 0).heldKeys());
+    assertEquals(List.of(), store.takeOver(PARTITION, epoch, 0).heldKeys());
   }
 
   @Test

@@ -64,7 +64,7 @@ class WorkerTest {
   void takeOver() {
     owner =
         PartitionOwner.takeOver(
-            memory, PARTITION, 0, saved -> {}, EVERY_SECOND, (full, held) -> {});
+            memory, PARTITION, () -> 0, saved -> {}, EVERY_SECOND, (full, held) -> {});
   }
 
   @AfterEach

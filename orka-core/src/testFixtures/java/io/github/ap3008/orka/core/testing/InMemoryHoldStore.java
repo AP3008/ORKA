@@ -15,6 +15,7 @@ import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,11 +60,22 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   private static final class Partition {
     long epoch;
 
+    /** Null if the partition is not replaying. */
+    Long replayUntil;
+
     /** By key hash. */
     final Map<ByteBuffer, Hold> holds = new HashMap<>();
 
-    /** By position. A handled event is empty, because its contents are wiped. */
+    /** By position. A handled or skipped event is empty. */
     final TreeMap<Long, Optional<HeldEvent>> events = new TreeMap<>();
+
+    /** The positions of those empty events that were skipped instead of handled. */
+    final Set<Long> skipped = new HashSet<>();
+
+    void deleteHandled(Map<Long, Optional<HeldEvent>> from) {
+      from.entrySet()
+          .removeIf(event -> event.getValue().isEmpty() && !skipped.contains(event.getKey()));
+    }
   }
 
   private final Map<GroupPartition, Partition> partitions = new HashMap<>();
@@ -78,14 +90,32 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   }
 
   @Override
-  public synchronized Takeover takeOver(GroupPartition id, long savedProgress) {
-    var partition = partition(id);
-    partition.epoch++;
+  public synchronized long raiseEpoch(GroupPartition id) {
+    return ++partition(id).epoch;
+  }
+
+  @Override
+  public synchronized Takeover takeOver(GroupPartition id, long epoch, long savedProgress) {
+    var partition = checkEpoch(id, epoch);
+    if (!partition.events.isEmpty() && partition.events.lastKey() > savedProgress) {
+      partition.replayUntil = partition.events.lastKey();
+    } else if (partition.replayUntil != null && partition.replayUntil < savedProgress) {
+      partition.replayUntil = null;
+    }
+    if (partition.replayUntil != null) {
+      partition.holds.values().forEach(hold -> hold.giveUpLease(hold.nextAttempt));
+      partition.deleteHandled(partition.events.tailMap(savedProgress));
+    }
     return new Takeover(
-        partition.epoch,
         partition.holds.keySet().stream().map(ByteBuffer::array).toList(),
         Set.copyOf(partition.events.tailMap(savedProgress).keySet()),
-        heldEvents(partition));
+        heldEvents(partition),
+        partition.replayUntil);
+  }
+
+  @Override
+  public synchronized void endReplay(GroupPartition id, long epoch) {
+    checkEpoch(id, epoch).replayUntil = null;
   }
 
   @Override
@@ -132,6 +162,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   public synchronized Lease claim(String group, String topic, Duration length) {
     var now = clock.instant();
     return holdsOf(group, topic)
+        .filter(due -> partition(due.id()).replayUntil == null)
         .filter(due -> due.hold().nextAttempt != null)
         .filter(due -> !due.hold().nextAttempt.isAfter(now))
         .filter(due -> !due.hold().leaseUntil.isAfter(now))
@@ -252,6 +283,12 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     liftOrNext(partition, key);
   }
 
+  /** Records a held event as skipped by an operator, and lifts the hold like {@link #finish}. */
+  public synchronized void skip(GroupPartition id, long position) {
+    finish(id, position);
+    partition(id).skipped.add(position);
+  }
+
   /** Whether an event is stored at a position without its contents. */
   public synchronized boolean isWiped(GroupPartition id, long position) {
     return Optional.empty().equals(partition(id).events.get(position));
@@ -345,7 +382,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
 
   private static void store(Partition partition, HeldEvent stored) {
     long position = stored.event().position();
-    partition.events.headMap(position).values().removeIf(Optional::isEmpty);
+    partition.deleteHandled(partition.events.headMap(position));
     partition.events.put(position, Optional.of(stored));
   }
 

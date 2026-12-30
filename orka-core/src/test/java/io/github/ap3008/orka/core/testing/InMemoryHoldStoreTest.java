@@ -20,6 +20,11 @@ class InMemoryHoldStoreTest extends HoldStoreOwnerContract {
   }
 
   @Override
+  protected void skip(GroupPartition partition, long position) {
+    store.skip(partition, position);
+  }
+
+  @Override
   protected Optional<HeldEvent> heldEvent(GroupPartition partition, long position) {
     return store.heldEvent(partition, position);
   }

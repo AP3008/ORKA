@@ -26,6 +26,7 @@ import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,12 +54,21 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>it is an owner's, and an instance that Kafka chose later has taken over in the store. Being
  *       replaced in Kafka is not enough.
- *   <li>it is a worker's, and another worker has claimed the key since. An expired lease is not
- *       enough.
+ *   <li>it is a worker's, and another worker has claimed the key since, or a takeover has found a
+ *       replay since. An expired lease is not enough.
  * </ul>
  *
  * <p>A worker that claims a key whose lease is still live fails the run at once. Otherwise broken
- * leases would only lead to more runs that are left out.
+ * leases would only lead to more runs that are left out. The same goes for a worker that claims a
+ * key of a partition that is replaying.
+ *
+ * <p><b>What a replay allows:</b> nothing extra in the order check. After progress was moved back,
+ * a key's older events may repeat, and from there no event may be jumped, as after a crash (G5).
+ * Beyond that check, every event at or after the new progress must succeed once more, or be held in
+ * the end. Successes before an instance took over from that progress don't count. A replay that
+ * starts although nobody moved progress back fails the run. There is one exception: an event stored
+ * exactly at the new progress, if no later one is stored. That looks like a crash, so a handled
+ * event there is skipped.
  *
  * <p><b>What these runs can't show:</b> a store call that waits for another one and then goes on,
  * because it fails instead; and a worker that gives up its lease after 100 events, because a run
@@ -81,6 +91,10 @@ public final class RandomRun {
     BLOCKED_BY_OPEN_TRANSACTION,
     PROGRESS_SAVED_AFTER_EVENT,
     PROGRESS_REFUSED,
+    PROGRESS_MOVED_BACK,
+    REPLAY_FOUND,
+    REPLAY_ENDED,
+    LEASE_LOST_TO_A_REPLAY,
     PARTITION_LOST,
     HOLD_LIFTED,
     NEEDS_ATTENTION,
@@ -93,17 +107,19 @@ public final class RandomRun {
    * How a run ended.
    *
    * @param stranded the positions of held events whose key is not on hold (G4)
+   * @param notRunAgain the positions of events that a replay left out
    * @param history every step, in order
    */
   public record Result(
       long seed,
       Report report,
       Set<Long> stranded,
+      Set<Long> notRunAgain,
       Map<Happening, Integer> happenings,
       List<String> history) {
 
     public boolean isClean() {
-      return report.violations().isEmpty() && stranded.isEmpty();
+      return report.violations().isEmpty() && stranded.isEmpty() && notRunAgain.isEmpty();
     }
 
     @Override
@@ -114,6 +130,8 @@ public final class RandomRun {
           + report
           + ", stranded "
           + stranded
+          + ", not run again "
+          + notRunAgain
           + "\n"
           + String.join("\n", history);
     }
@@ -123,6 +141,7 @@ public final class RandomRun {
   private static final double FEW_ATTEMPTS = 0.25;
   private static final double CRASHES = 0.01;
   private static final double TAKEN_OVER = 0.01;
+  private static final double MOVES_BACK = 0.01;
   private static final double LEASES_EXPIRE = 0.03;
   private static final double STORE_CALL_GOES_WRONG = 0.15;
   private static final double COMMITS_LATE = 0.04;
@@ -141,6 +160,12 @@ public final class RandomRun {
     final int number;
     final List<Actor> actors = new ArrayList<>();
     boolean waitsForEvents;
+
+    /** The next event to deliver. An instance that is frozen may have fetched it long ago. */
+    long position;
+
+    /** How often someone had moved progress back when this instance last read it. */
+    int movesSeen;
 
     /** Until then, none of its threads does anything. */
     Instant frozenUntil = Instant.EPOCH;
@@ -202,6 +227,21 @@ public final class RandomRun {
   /** The last claim of a key, as the store must see it. */
   private record LiveLease(UUID token, Instant until) {}
 
+  /** Someone moved progress back to a position. */
+  private static final class MovedBack {
+    final long position;
+
+    /** When the first instance took over that had read the progress since. */
+    Instant noticed = Instant.MAX;
+
+    /** That instance found one stored event, exactly at the position. */
+    boolean looksLikeACrash;
+
+    MovedBack(long position) {
+      this.position = position;
+    }
+  }
+
   private static final class StoreFailed extends RuntimeException {
     private static final long serialVersionUID = 1L;
   }
@@ -244,6 +284,13 @@ public final class RandomRun {
 
   /** The last claim of each key, until its worker has given it up. */
   private final Map<ByteBuffer, LiveLease> leases = new HashMap<>();
+
+  private boolean replaying;
+  private final Set<UUID> lostToAReplay = new HashSet<>();
+  private final List<MovedBack> movesBack = new ArrayList<>();
+
+  /** How many moves back can't start a replay any more: it is over, or there was none. */
+  private int settledMoves;
 
   /** What the transaction that is still open changes, or null if there is none. */
   private Runnable lateEffect;
@@ -331,7 +378,30 @@ public final class RandomRun {
     if (report.repeats() > 0) {
       happenings.put(Happening.REPEATED, report.repeats());
     }
-    return new Result(seed, report, stranded, new EnumMap<>(happenings), List.copyOf(history));
+    return new Result(
+        seed,
+        report,
+        stranded,
+        notRunAgain(heldEvents),
+        new EnumMap<>(happenings),
+        List.copyOf(history));
+  }
+
+  private Set<Long> notRunAgain(Set<Event> held) {
+    var missing = new TreeSet<Long>();
+    for (var moved : movesBack) {
+      log.stream()
+          .filter(event -> event.number() >= moved.position)
+          .filter(event -> event.number() != moved.position || !moved.looksLikeACrash)
+          .filter(event -> !held.contains(event))
+          .filter(event ->
+              runs.stream()
+                  .filter(run -> run.event().equals(event))
+                  .filter(run -> run.succeeded() && !run.ownershipLost())
+                  .allMatch(run -> run.finish().isBefore(moved.noticed)))
+          .forEach(event -> missing.add(event.number()));
+    }
+    return missing;
   }
 
   private void disturb() {
@@ -354,6 +424,14 @@ public final class RandomRun {
         current.frozenUntil = now.plusSeconds(random.nextInt(LONGEST_FREEZE_SECONDS));
         note(Happening.FREEZE, "freezes until " + current.frozenUntil);
       }
+      start();
+    }
+    if (progress > 0 && chance(MOVES_BACK)) {
+      kill(current);
+      progress = random.nextLong(progress);
+      movesBack.add(new MovedBack(progress));
+      who = "someone";
+      note(Happening.PROGRESS_MOVED_BACK, "moves progress back to " + progress);
       start();
     }
     if (chance(LEASES_EXPIRE)) {
@@ -478,20 +556,23 @@ public final class RandomRun {
    * the event to anyone else, so this instance takes over again.
    */
   private void own(Instance instance) {
+    instance.position = progress;
     while (true) {
       try {
-        long from = progress;
         var owner =
             PartitionOwner.takeOver(
                 holdStore,
                 partition,
-                from,
+                () -> savedProgress(instance),
                 position -> saveProgress(instance, position),
                 settings,
                 (almostFull, heldEvents) -> {});
-        deliver(instance, owner, from);
+        deliver(instance, owner);
         return;
-      } catch (FallbackException storeFailed) {
+      } catch (FallbackException failure) {
+        if (failure.getCause() instanceof ProgressRefused) {
+          return;
+        }
         waitFor(POLL);
       } catch (PartitionLostException lost) {
         if (instance != current) {
@@ -502,21 +583,32 @@ public final class RandomRun {
   }
 
   /**
+   * If the instance delivers from an earlier position, progress is moved back to it first. Kafka
+   * refuses that if the instance is no longer current.
+   */
+  private long savedProgress(Instance instance) {
+    if (instance.position < progress) {
+      saveProgress(instance, instance.position);
+    }
+    instance.movesSeen = movesBack.size();
+    return progress;
+  }
+
+  /**
    * Returns once Kafka has refused to save progress, because this instance is no longer current.
    * Until then, an instance that was replaced doesn't know it and carries on.
    */
-  private void deliver(Instance instance, PartitionOwner owner, long from) {
-    long position = from;
+  private void deliver(Instance instance, PartitionOwner owner) {
     while (true) {
-      long next = position;
+      long next = instance.position;
       instance.waitsForEvents = next == log.size();
       waitUntil(() -> next < arrived);
       var event = event(next);
       try {
         owner.arrived(event, () -> handle(event, () -> newestOwner > instance.number));
-        position++;
+        instance.position++;
         if (chance(SAVES_PROGRESS)) {
-          saveProgress(instance, position);
+          saveProgress(instance, instance.position);
           count(Happening.PROGRESS_SAVED_AFTER_EVENT);
         }
       } catch (ProgressRefused replaced) {
@@ -594,6 +686,9 @@ public final class RandomRun {
               + " of "
               + arrival.key()
               + (lost ? ", but has lost it" : ""));
+      if (lost && running.lease != null && lostToAReplay.contains(running.lease.token())) {
+        count(Happening.LEASE_LOST_TO_A_REPLAY);
+      }
       if (lost) {
         count(running.lease == null ? Happening.OWNER_RUN_LEFT_OUT : Happening.WORKER_RUN_LEFT_OUT);
       }
@@ -727,16 +822,68 @@ public final class RandomRun {
   private final class UnreliableHoldStore implements HoldStore {
 
     @Override
-    public Takeover takeOver(GroupPartition id, long savedProgress) {
+    public long raiseEpoch(GroupPartition id) {
       pause();
       int instance = running.instance.number;
       return call(
-          "taking over from " + savedProgress,
-          () -> store.holdStore().takeOver(id, savedProgress),
-          takeover -> Change.OTHER,
-          takeover -> {
+          "raising the epoch",
+          () -> store.holdStore().raiseEpoch(id),
+          epoch -> Change.OTHER,
+          epoch -> {
             epochHolder = instance;
             newestOwner = Math.max(newestOwner, instance);
+          });
+    }
+
+    @Override
+    public Takeover takeOver(GroupPartition id, long epoch, long savedProgress) {
+      pause();
+      var instance = running.instance;
+      return call(
+          "taking over from " + savedProgress,
+          () -> store.holdStore().takeOver(id, epoch, savedProgress),
+          takeover -> Change.OTHER,
+          takeover -> {
+            boolean wentOn = replaying;
+            replaying = takeover.replayUntil() != null;
+            if (replaying) {
+              if (!wentOn && movesBack.size() == settledMoves) {
+                throw new AssertionError("Nobody moved progress back");
+              }
+              note(Happening.REPLAY_FOUND, "is replaying until " + takeover.replayUntil());
+              leases.values().forEach(lease -> lostToAReplay.add(lease.token()));
+              leases.clear();
+            } else {
+              settledMoves = Math.max(settledMoves, instance.movesSeen);
+            }
+            movesBack.stream()
+                .limit(instance.movesSeen)
+                .filter(moved -> moved.noticed.equals(Instant.MAX))
+                .forEach(moved -> {
+                  moved.noticed = now;
+                  moved.looksLikeACrash =
+                      !replaying && takeover.storedPositions().equals(Set.of(moved.position));
+                });
+          });
+    }
+
+    @Override
+    public void endReplay(GroupPartition id, long epoch) {
+      pause();
+      var instance = running.instance;
+      call(
+          "ending the replay",
+          () -> {
+            store.holdStore().endReplay(id, epoch);
+            return true;
+          },
+          ended -> Change.OTHER,
+          ended -> {
+            if (replaying) {
+              happenings.merge(Happening.REPLAY_ENDED, 1, Integer::sum);
+            }
+            replaying = false;
+            settledMoves = Math.max(settledMoves, instance.movesSeen);
           });
     }
 
@@ -795,6 +942,9 @@ public final class RandomRun {
               claimed -> {
                 if (claimed != null) {
                   note("has claimed event " + claimed.event().position());
+                  if (replaying) {
+                    throw new AssertionError("The partition is replaying");
+                  }
                   var last =
                       leases.put(
                           key(claimed), new LiveLease(claimed.token(), claimedAt.plus(length)));

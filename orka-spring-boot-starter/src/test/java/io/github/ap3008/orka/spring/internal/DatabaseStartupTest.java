@@ -251,7 +251,7 @@ class DatabaseStartupTest {
           new TransactionTemplate(new DataSourceTransactionManager(pool))
               .executeWithoutResult(transaction -> {
                 new JdbcTemplate(pool).execute("insert into transfer values (1)");
-                store.takeOver(new GroupPartition("orders", "payments", 0), 0);
+                store.raiseEpoch(new GroupPartition("orders", "payments", 0));
                 transaction.setRollbackOnly();
               });
         });

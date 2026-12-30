@@ -129,14 +129,33 @@ final class OrderedRetryListener<K, V>
    * first event is where Kafka starts.
    */
   private PartitionOwner takeOver(TopicPartition partition, long first, Consumer<?, ?> consumer) {
-    var saved = consumer.committed(Set.of(partition)).get(partition);
     return PartitionOwner.takeOver(
         store,
         new GroupPartition(group, partition.topic(), partition.partition()),
-        saved == null ? first : Math.min(saved.offset(), first),
-        position -> consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position))),
+        () -> savedProgress(partition, first, consumer),
+        position -> saveProgress(partition, position, consumer),
         RetrySettings.DEFAULTS,
         (almostFull, heldEvents) -> {});
+  }
+
+  /**
+   * An event before the saved progress was fetched by an instance that has lost the partition
+   * since, or the application moved the consumer back. Saving its position tells the two apart:
+   * Kafka refuses it from the first one, which must not start a replay or end one (ADR 0009). The
+   * same goes for an event of a group without saved progress.
+   */
+  private static long savedProgress(TopicPartition partition, long first, Consumer<?, ?> consumer) {
+    var saved = consumer.committed(Set.of(partition)).get(partition);
+    if (saved != null && saved.offset() <= first) {
+      return saved.offset();
+    }
+    saveProgress(partition, first, consumer);
+    return first;
+  }
+
+  private static void saveProgress(
+      TopicPartition partition, long position, Consumer<?, ?> consumer) {
+    consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position)));
   }
 
   /** Runs the handler for a held event, on the thread of a worker. */

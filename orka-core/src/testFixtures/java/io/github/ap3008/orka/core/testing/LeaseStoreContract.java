@@ -56,7 +56,7 @@ public abstract class LeaseStoreContract {
 
   @BeforeEach
   void takeOver() {
-    epoch = holds().takeOver(PARTITION, 0).epoch();
+    epoch = holds().raiseEpoch(PARTITION);
   }
 
   @Test
@@ -120,7 +120,7 @@ public abstract class LeaseStoreContract {
   @Test
   void g4ClaimCoversEveryPartitionOfOneGroupAndTopic() {
     var other = new GroupPartition("payments", "transfers", 1);
-    holds().hold(other, holds().takeOver(other, 0).epoch(), SAM, event(1), ERROR, NOW);
+    holds().hold(other, holds().raiseEpoch(other), SAM, event(1), ERROR, NOW);
 
     assertNull(leases().claim("other", "transfers", LATER));
     assertNull(leases().claim("payments", "other", LATER));
@@ -263,7 +263,7 @@ public abstract class LeaseStoreContract {
     assertNoneDue();
     assertEquals(1, heldEvent(PARTITION, 1).orElseThrow().attempts());
     assertTrue(heldEvent(PARTITION, 3).isPresent());
-    assertEquals(2, holds().takeOver(PARTITION, 0).heldKeys().size());
+    assertEquals(2, holds().takeOver(PARTITION, epoch, 1).heldKeys().size());
   }
 
   @Test
@@ -351,6 +351,63 @@ public abstract class LeaseStoreContract {
     assertGoesOnWithEvent2(leases().succeeded(claim(NOW), LATER));
 
     assertNoneDue();
+  }
+
+  @Test
+  void g5KeyOfAReplayingPartitionIsNotClaimedAndHidesNoOther() {
+    var other = new GroupPartition("payments", "transfers", 1);
+    hold(SAM, 1, NOW);
+    append(SAM, 2);
+    hold(PRIYA, 3, null);
+    holds().hold(other, holds().raiseEpoch(other), SAM, event(1), ERROR, NOW);
+    takeOverFrom(1);
+
+    assertEquals(other, claim(LATER).partition());
+    assertNoneDue();
+    append(SAM, 0);
+    assertNoneDue();
+
+    holds().endReplay(PARTITION, epoch);
+    assertEquals(0, claim(LATER).event().position());
+    assertNoneDue();
+    assertTrue(needsAttention(PARTITION, PRIYA));
+  }
+
+  @Test
+  void g5ReplayTakesEveryLeaseAwayForGood() {
+    hold(SAM, 1, NOW);
+    append(SAM, 2);
+    hold(PRIYA, 3, NOW);
+    var sam = claim(LATER);
+    var priya = claim(LATER);
+    takeOverFrom(1);
+
+    assertNull(leases().succeeded(sam, LATER));
+    holds().endReplay(PARTITION, epoch);
+    assertNull(leases().succeeded(sam, LATER));
+    leases().renew(sam, LATER);
+    leases().failed(priya, "late", null);
+
+    assertEquals(1, heldEvent(PARTITION, 3).orElseThrow().attempts());
+    assertEquals(ERROR, heldEvent(PARTITION, 3).orElseThrow().error());
+    assertEquals(1, claim(LATER).event().position());
+    assertEquals(3, claim(LATER).event().position());
+  }
+
+  @Test
+  void g2OrdinaryTakeoverLeavesTheLeasesAlone() {
+    hold(SAM, 1, NOW);
+    var lease = claim(LATER);
+    takeOverFrom(1);
+
+    assertNoneDue();
+    leases().succeeded(lease, LATER);
+    assertTrue(isWiped(PARTITION, 1));
+  }
+
+  private void takeOverFrom(long savedProgress) {
+    epoch = holds().raiseEpoch(PARTITION);
+    holds().takeOver(PARTITION, epoch, savedProgress);
   }
 
   private void assertGoesOnWithEvent2(Lease lease) {

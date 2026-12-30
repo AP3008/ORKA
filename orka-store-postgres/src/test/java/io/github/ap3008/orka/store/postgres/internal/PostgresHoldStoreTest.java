@@ -43,7 +43,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
   void g1EventWithA10KilobyteKeyIsHeld() throws SQLException {
     byte[] key = new byte[10_240];
     new Random(1).nextBytes(key);
-    long epoch = store().takeOver(PARTITION, 0).epoch();
+    long epoch = store().raiseEpoch(PARTITION);
 
     store()
         .hold(
@@ -63,7 +63,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
   @ParameterizedTest
   @ValueSource(longs = {-1, Long.MAX_VALUE})
   void g1EventWithAnyTimestampIsHeldUnchanged(long timestamp) {
-    long epoch = store().takeOver(PARTITION, 0).epoch();
+    long epoch = store().raiseEpoch(PARTITION);
     var event = new RawEvent(1, timestamp, null, null, List.of());
 
     store().hold(PARTITION, epoch, new byte[] {1}, event, "", Duration.ofSeconds(1));
@@ -73,7 +73,7 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
 
   @Test
   void counting10000HeldEventsReadsOnlyAnIndex() throws SQLException {
-    long epoch = store().takeOver(PARTITION, 0).epoch();
+    long epoch = store().raiseEpoch(PARTITION);
     TestDatabase.execute(
         database,
         "insert into orka.held_event (group_id, topic, partition, record_offset, key_hash,"
@@ -131,6 +131,16 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
             + " where (e.group_id, e.topic, e.partition, e.key_hash)"
             + " = (k.group_id, k.topic, k.partition, k.key_hash) and e.state = 'HELD')",
         event.keyHash());
+  }
+
+  @Override
+  protected void skip(GroupPartition partition, long position) {
+    finish(partition, position);
+    update(
+        partition,
+        "update orka.held_event set state = 'SKIPPED'"
+            + " where group_id = ? and topic = ? and partition = ? and record_offset = ?",
+        position);
   }
 
   @Override
