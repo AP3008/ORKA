@@ -5,13 +5,16 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.springframework.stereotype.Component;
 
-/** Keeps every handler run of this application instance in memory. */
+/**
+ * Keeps every handler run of this application instance in memory. The benchmarks replace it with
+ * one that only measures.
+ */
 @Component
 public class RunLog {
 
   private final Queue<HandlerRun> runs = new ConcurrentLinkedQueue<>();
 
-  void add(HandlerRun run) {
+  protected void add(HandlerRun run) {
     runs.add(run);
   }
 
