@@ -79,6 +79,10 @@ final class Runner {
         "spring.datasource.hikari.maximum-pool-size", "" + settings.connectionPool());
   }
 
+  /**
+   * Starts the demo app without this shell's environment variables, which could change a setting
+   * without a trace in the result.
+   */
   private static ConfigurableApplicationContext start(
       Measurement measurement, Map<String, String> connections, Map<String, String> settings) {
     var arguments =
@@ -87,13 +91,15 @@ final class Runner {
             .map(entry -> "--" + entry.getKey() + "=" + entry.getValue())
             .toArray(String[]::new);
     return new SpringApplicationBuilder(DemoApplication.class)
-        .initializers(context ->
-            ((GenericApplicationContext) context)
-                .registerBean(
-                    "measurement",
-                    RunLog.class,
-                    () -> measurement,
-                    definition -> definition.setPrimary(true)))
+        .initializers(context -> {
+          context.getEnvironment().getPropertySources().remove("systemEnvironment");
+          ((GenericApplicationContext) context)
+              .registerBean(
+                  "measurement",
+                  RunLog.class,
+                  () -> measurement,
+                  definition -> definition.setPrimary(true));
+        })
         .run(arguments);
   }
 
@@ -160,7 +166,7 @@ final class Runner {
     for (var source : environment.getPropertySources()) {
       if (source instanceof EnumerablePropertySource<?> properties) {
         for (var name : properties.getPropertyNames()) {
-          if ((name.startsWith("demo.") || name.startsWith("spring."))
+          if (name.matches("(demo|spring|orka)\\..*")
               && !connections.contains(name)
               && !name.equals("spring.application.pid")) {
             settings.put(name, environment.getProperty(name));

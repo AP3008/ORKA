@@ -13,7 +13,8 @@ import tools.jackson.databind.node.ObjectNode;
  *     io.github.ap3008.orka.demo.Traffic}).
  * @param connectionPool the most database connections of the app
  * @param eventsPerSecond the load, or 0 if it still has to be chosen
- * @param failingCustomers how many customers fail, starting with the busiest
+ * @param failingCustomers how many customers fail, starting with the busiest. They are measured
+ *     apart from the healthy ones, also if {@code failureSeconds} is 0.
  * @param failureStartSeconds when they start to fail, counted from the end of the warm-up
  * @param failureSeconds how long they fail
  * @param failureDelaySeconds how long a run takes before it fails, 0 to fail at once
@@ -49,13 +50,25 @@ record Settings(
   /** Returns the settings of a size. Only {@code smoke} may run on a laptop. */
   static Settings of(String size) {
     return switch (size) {
-      case "smoke" -> new Settings(100, 3, 3, 20, 100, 2, 8, 1, 2, 2, 0, 60, 1);
+      case "smoke" ->
+          of("full")
+              .with(
+                  Map.of(
+                      "customers", "100",
+                      "partitions", "3",
+                      "consumerThreads", "3",
+                      "eventsPerSecond", "100",
+                      "warmUpSeconds", "2",
+                      "measuredSeconds", "8",
+                      "failureStartSeconds", "2",
+                      "failureSeconds", "2",
+                      "drainLimitSeconds", "60"));
       case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 60, 60, 0, 300, 1);
       default -> throw new IllegalArgumentException("Unknown size: " + size);
     };
   }
 
-  /** Returns a copy with other values for the settings with these names. */
+  /** Returns a copy with other values for the settings with these names, all changed at once. */
   Settings with(Map<String, String> changes) {
     ObjectNode settings = Result.JSON.valueToTree(this);
     changes.forEach((name, value) -> {

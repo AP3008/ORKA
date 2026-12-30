@@ -11,7 +11,7 @@ One run sends generated traffic to one setup and writes one JSON file with every
 
 | Setup | What it is |
 |---|---|
-| `A` | A plain listener with nothing failing, whatever the settings say |
+| `A` | A plain listener with nothing failing: `failureSeconds` is always 0 |
 | `E` | ORKA |
 
 | Size | Customers | Partitions | Warm-up | Measured |
@@ -28,7 +28,7 @@ One run sends generated traffic to one setup and writes one JSON file with every
 ./gradlew :benchmarks:run --args='full E maximum=results/<file of the search>'
 ```
 
-A maximum from another commit, machine or setup is refused. `MaximumSearch` says how the search works and when a load counts as sustained.
+A maximum from another commit, machine or setup is refused, and so is a worktree with uncommitted changes. `MaximumSearch` says how the search works and when a load counts as sustained.
 
 Every setting in `Settings` can be changed by its name:
 
@@ -39,10 +39,10 @@ Every setting in `Settings` can be changed by its name:
 ## What is measured
 
 - **Delay** runs from the time an event was *scheduled* to be sent, to the end of its first successful run. The schedule is fixed at the start, so a stall can't hide its own cost by holding up the generator.
-- The 2 minutes of warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
-- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail.
+- Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
+- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail. The same customers form the group in `A`, so its healthy customers are the same ones.
 - `unfinished` events never succeeded before the runner gave up, so their delay is **missing** from the histogram. Never quote a delay without that count. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
-- `repeats` are successful runs of an event that had already succeeded. They don't change its delay.
+- `repeats` are successful runs of an event that had already succeeded. They don't change its delay. The run ends once nothing is unfinished, so later repeats aren't counted.
 - `generatorBehindMicros` is how late the events were really sent. If it is large, the setup didn't get the planned load.
 - The histograms are in HdrHistogram's compressed encoding, as Base64, so several files can be added up.
 

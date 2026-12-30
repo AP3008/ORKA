@@ -15,6 +15,10 @@ record HalfOfMaximum(String file, int maximumEventsPerSecond, int eventsPerSecon
     if (search.maximum() == null || search.setup() != Setup.A) {
       throw new IllegalArgumentException("This isn't the result of a search with setup A.");
     }
+    if (commit.uncommittedChanges()) {
+      throw new IllegalArgumentException(
+          "Commit first, so that A's maximum is from the same code.");
+    }
     if (!search.commit().equals(commit) || !search.machine().equals(machine)) {
       throw new IllegalArgumentException("A's maximum is from another commit or machine.");
     }

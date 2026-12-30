@@ -2,6 +2,7 @@ package io.github.ap3008.orka.demo;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -18,6 +19,11 @@ public record Traffic(int customers, int eventsPerSecond, Duration duration, lon
   /** Returns the events in sending order. The same settings always give the same events. */
   public List<PaymentEvent> events() {
     return stream().toList();
+  }
+
+  /** When to send the event with this index, counted from 0, if the traffic begins at the start. */
+  public Instant timeOf(long index, Instant start) {
+    return start.plusNanos(index * 1_000_000_000L / eventsPerSecond);
   }
 
   /** Makes the same events one at a time, for traffic that would not fit in memory. */

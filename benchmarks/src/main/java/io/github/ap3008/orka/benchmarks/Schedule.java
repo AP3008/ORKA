@@ -35,7 +35,7 @@ final class Schedule {
     var events = traffic.stream().iterator();
     for (long i = 0; events.hasNext(); i++) {
       var event = events.next();
-      var scheduled = start.plusNanos(i * 1_000_000_000L / traffic.eventsPerSecond());
+      var scheduled = traffic.timeOf(i, start);
       sleeper.sleep(Duration.between(clock.instant(), scheduled));
       measurement.sent(event, scheduled, clock.instant());
       try {

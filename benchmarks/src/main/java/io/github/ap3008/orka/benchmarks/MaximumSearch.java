@@ -3,15 +3,17 @@ package io.github.ap3008.orka.benchmarks;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Finds the highest load that a setup sustains.
  *
- * <p>Every step is a run of its own with new containers, one minute measured after half a minute of
- * warm-up, and nothing failing. A load is <b>sustained</b> if all its events were sent and handled,
- * and 99% of the measured ones were handled within a second of their scheduled time. An overloaded
- * setup falls further behind all the time, so its delays pass a second within the minute even if
- * the load is only a few percent too high.
+ * <p>Every step is a run of its own with new containers and nothing failing. Unless the caller
+ * chooses otherwise, it measures one minute after half a minute of warm-up. A load is
+ * <b>sustained</b> if all its events were sent and handled, and 99% of the measured ones, of both
+ * groups of customers, were handled within a second of their scheduled time. An overloaded setup
+ * falls further behind all the time, so its delays pass a second within the minute even if the load
+ * is only a few percent too high.
  *
  * <p>The search doubles the load until a step isn't sustained, and then halves the distance between
  * the highest sustained and the lowest unsustained load, until they are at most 5% apart. The
@@ -21,6 +23,14 @@ import java.util.List;
 final class MaximumSearch {
 
   private static final long LONGEST_P99_MICROS = Duration.ofSeconds(1).toMillis() * 1_000;
+
+  /** Each step is shorter than a comparison run, because there are many. */
+  static final Map<String, String> SETTINGS =
+      Map.of(
+          "eventsPerSecond", "500",
+          "warmUpSeconds", "30",
+          "measuredSeconds", "60",
+          "drainLimitSeconds", "30");
 
   /** Runs one load. */
   interface Load {
@@ -65,10 +75,12 @@ final class MaximumSearch {
   }
 
   static boolean isSustained(Outcome outcome) {
-    var p99 = outcome.healthy().delayMicros().p99();
+    var healthy = outcome.healthy().delayMicros().p99();
+    var failing = outcome.failing().delayMicros().p99();
     return !outcome.gaveUp()
         && outcome.failedSends() == 0
-        && p99 != null
-        && p99 <= LONGEST_P99_MICROS;
+        && healthy != null
+        && healthy <= LONGEST_P99_MICROS
+        && (failing == null || failing <= LONGEST_P99_MICROS);
   }
 }

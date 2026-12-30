@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 class ResultTest {
 
   private static final Instant START = Instant.parse("2026-01-01T10:20:30.123Z");
+  private static final Commit COMMIT = new Commit("0000000", false);
   private static final Settings SMOKE = Settings.of("smoke");
 
   /** Every field that a result must have, whatever the code thinks. */
@@ -134,27 +135,28 @@ class ResultTest {
   void comparisonRunsUseHalfOfTheMaximumAndRecordWhereItIsFrom() throws Exception {
     var file = search(Setup.A, SMOKE);
 
-    var half = HalfOfMaximum.read(file, Commit.current(), Machine.current(), SMOKE);
+    var half = HalfOfMaximum.read(file, COMMIT, Machine.current(), SMOKE);
 
     assertEquals(new HalfOfMaximum(file.getFileName().toString(), 501, 250), half);
   }
 
   @Test
   void refusesAMaximumThatWasFoundUnderOtherConditions() throws Exception {
-    var commit = Commit.current();
     var machine = Machine.current();
     var ofE = search(Setup.E, SMOKE);
     var ofA = search(Setup.A, SMOKE);
-    var otherCommit = new Commit("0000000", false);
+    var otherCommit = new Commit("1111111", false);
+    var uncommitted = new Commit(COMMIT.id(), true);
     var otherMachine =
         new Machine("other", 1, 1, machine.os(), machine.architecture(), 1, List.of());
     var otherPartitions = SMOKE.with(Map.of("partitions", "4"));
 
     assertAll(
-        () -> assertRefused(ofE, commit, machine, SMOKE),
+        () -> assertRefused(ofE, COMMIT, machine, SMOKE),
         () -> assertRefused(ofA, otherCommit, machine, SMOKE),
-        () -> assertRefused(ofA, commit, otherMachine, SMOKE),
-        () -> assertRefused(ofA, commit, machine, otherPartitions));
+        () -> assertRefused(ofA, COMMIT, otherMachine, SMOKE),
+        () -> assertRefused(ofA, uncommitted, machine, SMOKE),
+        () -> assertRefused(ofA, COMMIT, machine, otherPartitions));
   }
 
   private static void assertRefused(Path file, Commit commit, Machine machine, Settings settings) {
@@ -163,17 +165,24 @@ class ResultTest {
   }
 
   private Path search(Setup setup, Settings settings) throws Exception {
-    return result(setup, settings, null, new MaximumSearch.Maximum(501, List.of())).write(folder);
+    return result(COMMIT, setup, settings, null, new MaximumSearch.Maximum(501, List.of()))
+        .write(folder);
   }
 
   private static Result result(
       Setup setup, Settings settings, Outcome outcome, MaximumSearch.Maximum maximum)
       throws Exception {
+    return result(Commit.current(), setup, settings, outcome, maximum);
+  }
+
+  private static Result result(
+      Commit commit, Setup setup, Settings settings, Outcome outcome, MaximumSearch.Maximum maximum)
+      throws Exception {
     return new Result(
         "smoke",
         setup,
         START,
-        Commit.current(),
+        commit,
         Machine.current(),
         Versions.current("apache/kafka:0", "0"),
         settings,

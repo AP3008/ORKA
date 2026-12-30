@@ -15,16 +15,9 @@ public final class Benchmark {
   private static final String USAGE =
       "Use: [find-maximum] <size> <setup> [maximum=<file>] [<setting>=<number> ...]";
 
-  /** Each step of a search is shorter than a comparison run, because there are many. */
-  private static final Map<String, String> SEARCH_SETTINGS =
-      Map.of(
-          "eventsPerSecond", "500",
-          "warmUpSeconds", "30",
-          "measuredSeconds", "60",
-          "drainLimitSeconds", "30");
-
   private Benchmark() {}
 
+  /** The arguments are in {@code benchmarks/README.md}. */
   public static void main(String[] args) throws Exception {
     var words = new ArrayList<>(List.of(args));
     var search = words.remove(FIND_MAXIMUM);
@@ -42,18 +35,10 @@ public final class Benchmark {
       changes.put(parts[0], parts[1]);
     }
     var maximumFile = changes.remove("maximum");
-    if (search || !setup.fails) {
-      changes.put("failingCustomers", "0");
-    }
-
     var commit = Commit.current();
     var machine = Machine.current();
     var startTime = Instant.now();
-    var settings = Settings.of(size);
-    if (search) {
-      settings = settings.with(SEARCH_SETTINGS);
-    }
-    settings = settings.with(changes);
+    var settings = settings(size, setup, search, changes);
     HalfOfMaximum half = null;
     if (maximumFile != null) {
       half = HalfOfMaximum.read(Path.of(maximumFile), commit, machine, settings);
@@ -95,5 +80,19 @@ public final class Benchmark {
                 maximum)
             .write(RESULTS);
     System.out.println("Wrote benchmarks/" + file);
+  }
+
+  /** The size, then what a search changes, then what the caller changes. */
+  static Settings settings(
+      String size, Setup setup, boolean search, Map<String, String> callerChanges) {
+    var changes = new HashMap<String, String>();
+    if (search) {
+      changes.putAll(MaximumSearch.SETTINGS);
+    }
+    changes.putAll(callerChanges);
+    if (search || !setup.fails) {
+      changes.put("failureSeconds", "0");
+    }
+    return Settings.of(size).with(changes);
   }
 }
