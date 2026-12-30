@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,6 +12,8 @@ import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.HoldStore.Takeover;
 import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
+import io.github.ap3008.orka.core.internal.OperatorStore.HeldKey;
+import io.github.ap3008.orka.core.internal.OperatorStore.Retry;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -261,6 +264,158 @@ class StoreRaceTest {
 
     assertFalse(claimed.waited());
     assertEquals(3, claimed.result().event().position());
+  }
+
+  @Test
+  void g2RetryDoesNotTakeTheLeaseThatAWorkerIsJustGetting() throws Exception {
+    var retried = retryDuringAClaim(REAL);
+
+    assertTrue(retried.waited());
+    assertEquals(Retry.RUNNING, retried.result());
+    assertTrue(onlyKey().running());
+    assertEquals(1, onlyKey().attempts());
+  }
+
+  @Test
+  void g2WithoutTheHoldLockRetryTakesTheLeaseAway() throws Exception {
+    var retried =
+        retryDuringAClaim(sql -> sql.contains("skip locked") ? sql : HOLD_NOT_LOCKED.apply(sql));
+
+    assertEquals(Retry.DUE, retried.result());
+    assertFalse(onlyKey().running());
+  }
+
+  @Test
+  void g2RetryAllPassesOverTheKeyThatAWorkerIsJustClaiming() throws Exception {
+    hold(Duration.ZERO);
+
+    var retried =
+        during(
+            store -> store.claim("payments", "transfers", LEASE),
+            REAL,
+            store -> store.retryAll("payments", "transfers"));
+
+    assertTrue(retried.waited());
+    assertEquals(0, retried.result());
+    assertTrue(onlyKey().running());
+  }
+
+  @Test
+  void g1FailureThatArrivesDuringARetryCannotUndoIt() throws Exception {
+    var expired = holdAndClaim(Duration.ZERO);
+
+    var failed =
+        during(
+            store -> store.retry(PARTITION, SAM),
+            REAL,
+            store -> {
+              store.failed(expired, "late", null);
+              return true;
+            });
+
+    assertTrue(failed.waited());
+    assertIsDueWithNoAttempts();
+  }
+
+  @Test
+  void g1RetryThatWaitsForALateFailureStillMakesTheKeyDue() throws Exception {
+    var expired = holdAndClaim(Duration.ZERO);
+
+    var retried =
+        during(
+            store -> store.failed(expired, "late", null),
+            REAL,
+            store -> store.retry(PARTITION, SAM));
+
+    assertTrue(retried.waited());
+    assertEquals(Retry.DUE, retried.result());
+    assertIsDueWithNoAttempts();
+  }
+
+  @Test
+  void g1RetryThatWaitsForASuccessResetsTheNextEvent() throws Exception {
+    var expired = holdAndClaim(Duration.ZERO);
+    new PostgresHoldStore(database).hold(PARTITION, epoch, SAM, NEXT_EVENT, "", Duration.ZERO);
+
+    var retried =
+        during(store -> store.succeeded(expired, null), REAL, store -> store.retry(PARTITION, SAM));
+
+    assertTrue(retried.waited());
+    assertEquals(Retry.DUE, retried.result());
+    assertEquals(2, onlyKey().oldestPosition());
+    assertIsDueWithNoAttempts();
+  }
+
+  @Test
+  void g1TwoRetriesOfAllKeysWaitForEachOther() throws Exception {
+    byte[] priya = {2};
+    var store = new PostgresHoldStore(database);
+    hold(Duration.ofHours(1));
+    store.hold(PARTITION, epoch, priya, NEXT_EVENT, "", null);
+
+    var second =
+        during(
+            first -> first.retryAll("payments", "transfers"),
+            REAL,
+            other -> other.retryAll("payments", "transfers"));
+
+    assertTrue(second.waited());
+    assertEquals(2, second.result());
+  }
+
+  @Test
+  void g3ListAndTheOwnerDoNotWaitForEachOther() throws Exception {
+    hold(Duration.ZERO);
+
+    var listed =
+        during(
+            store -> store.append(PARTITION, epoch, SAM, NEXT_EVENT),
+            REAL,
+            store -> store.list("payments", "transfers", false, null, 10));
+
+    assertFalse(listed.waited());
+    assertEquals(1, listed.result().get(0).heldEvents());
+  }
+
+  @Test
+  void g3ListMakesNoOwnerOrWorkerWait() throws Exception {
+    hold(Duration.ZERO);
+
+    var lease =
+        during(
+            store -> store.list("payments", "transfers", false, null, 10),
+            REAL,
+            store -> {
+              store.append(PARTITION, epoch, SAM, NEXT_EVENT);
+              return store.claim("payments", "transfers", LEASE);
+            });
+
+    assertFalse(lease.waited());
+    assertEquals(1, lease.result().event().position());
+  }
+
+  private SecondCall<Retry> retryDuringAClaim(UnaryOperator<String> sql) throws Exception {
+    hold(Duration.ZERO);
+    return during(
+        store -> store.claim("payments", "transfers", LEASE),
+        sql,
+        store -> store.retry(PARTITION, SAM));
+  }
+
+  private void hold(Duration firstRetry) {
+    new PostgresHoldStore(database).hold(PARTITION, epoch, SAM, EVENT, "", firstRetry);
+  }
+
+  private static HeldKey onlyKey() {
+    var keys = new PostgresHoldStore(database).list("payments", "transfers", false, null, 10);
+    assertEquals(1, keys.size());
+    return keys.get(0);
+  }
+
+  private static void assertIsDueWithNoAttempts() {
+    var lease = new PostgresHoldStore(database).claim("payments", "transfers", LEASE);
+    assertNotNull(lease);
+    assertEquals(0, lease.attempts());
   }
 
   private SecondCall<Boolean> appendDuringALift(UnaryOperator<String> sql) throws Exception {

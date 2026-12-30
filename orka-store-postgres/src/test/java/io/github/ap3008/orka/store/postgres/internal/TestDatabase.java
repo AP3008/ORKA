@@ -8,6 +8,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 import javax.sql.DataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -91,6 +92,10 @@ final class TestDatabase {
             row.getBytes("record_value"),
             HeaderBytes.read(row.getBytes("record_headers")));
     return new HeldEvent(
-        row.getBytes("key_hash"), event, row.getInt("attempts"), row.getString("last_error"));
+        row.getBytes("key_hash"),
+        event,
+        row.getInt("attempts"),
+        row.getString("last_error"),
+        row.getObject("held_at", OffsetDateTime.class).toInstant());
   }
 }
