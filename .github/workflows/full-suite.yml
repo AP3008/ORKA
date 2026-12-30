@@ -42,8 +42,8 @@ jobs:
           SEED: ${{ inputs.seed }}
         run: |
           seed="${SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
-          if [[ ! "$seed" =~ ^-?[0-9]{1,18}$ ]]; then
-            echo "::error::The seed must be a whole number of at most 18 digits."
+          if [[ ! "$seed" =~ ^(0|-?[1-9][0-9]{0,17})$ ]]; then
+            echo "::error::The seed must be a whole number of at most 18 digits, without leading zeros."
             exit 1
           fi
           echo "FIRST_SEED=$seed" >> "$GITHUB_ENV"
@@ -97,7 +97,11 @@ jobs:
         run: |
           ./gradlew test integrationTest \
             -Dorka.test.java="$TEST_JAVA" -Dorka.test.postgres="$TEST_POSTGRES" | tee full-suite.log
-          grep "^TESTED ON: PostgreSQL $TEST_POSTGRES\..*, Java $TEST_JAVA\." full-suite.log | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
+          grep "^TESTED ON: " full-suite.log | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep "^TESTED ON: " full-suite.log | grep -v "PostgreSQL $TEST_POSTGRES\..*, Java $TEST_JAVA\."; then
+            echo "::error::Some tests ran on other versions."
+            exit 1
+          fi
           for results in */build/test-results/*/; do
             tests="$(cat "$results"*.xml | grep -c '<testcase ')"
             echo "- $results: $tests tests" | tee -a "$GITHUB_STEP_SUMMARY"

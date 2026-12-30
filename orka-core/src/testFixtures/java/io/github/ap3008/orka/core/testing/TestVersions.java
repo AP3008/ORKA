@@ -49,16 +49,15 @@ public final class TestVersions {
 
   private static String serverVersion(PostgreSQLContainer postgres) {
     try {
-      return postgres
-          .execInContainer(
+      var psql =
+          postgres.execInContainer(
               "psql",
               "--username=" + postgres.getUsername(),
               "--dbname=" + postgres.getDatabaseName(),
               "--tuples-only",
               "--no-align",
-              "--command=show server_version")
-          .getStdout()
-          .strip();
+              "--command=show server_version");
+      return (psql.getStdout() + psql.getStderr()).strip();
     } catch (IOException e) {
       throw new AssertionError(e);
     } catch (InterruptedException e) {
