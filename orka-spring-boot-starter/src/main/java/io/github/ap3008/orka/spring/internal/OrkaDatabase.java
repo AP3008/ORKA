@@ -7,21 +7,25 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.apache.commons.logging.LogFactory;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.log.LogAccessor;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.function.SingletonSupplier;
 
 /**
  * ORKA's place in the application's PostgreSQL. Nothing looks for a database or connects to one
- * until {@link #store} is called.
+ * until {@link #store} or {@link #existingStore} is called.
  */
 final class OrkaDatabase {
 
+  private static final LogAccessor LOG = new LogAccessor(LogFactory.getLog(OrkaDatabase.class));
   private static final int OLDEST_VERSION = 15;
   private static final int TIMEOUT_SECONDS = 5;
   private static final String INSUFFICIENT_PRIVILEGE = "42501";
@@ -47,6 +51,32 @@ final class OrkaDatabase {
    */
   PostgresHoldStore store() {
     return store.obtain();
+  }
+
+  /**
+   * The store, or null if there is none to look into: no DataSource or no clear choice, another or
+   * too old database, no tables, or no right to read them. Creates nothing.
+   *
+   * @throws SQLException if the database failed, so that nobody knows
+   */
+  @Nullable PostgresHoldStore existingStore() throws SQLException {
+    try {
+      var dataSource = withoutSpringsTransactions(findDataSource());
+      try (var connection = dataSource.getConnection()) {
+        checkVersion(connection);
+        readTables(connection);
+      }
+      return new PostgresHoldStore(dataSource);
+    } catch (IllegalStateException e) {
+      LOG.debug(e, "This app has no database for ORKA");
+      return null;
+    } catch (SQLException e) {
+      if (isMissingOrForbidden(e)) {
+        LOG.debug(e, "This app's database has no ORKA tables that it may read");
+        return null;
+      }
+      throw e;
+    }
   }
 
   private PostgresHoldStore open() {
@@ -93,7 +123,7 @@ final class OrkaDatabase {
           e);
     } catch (NoSuchBeanDefinitionException e) {
       throw new IllegalStateException(
-          "@OrderedRetry needs a PostgreSQL database, but the application has no DataSource. Set"
+          "ORKA needs a PostgreSQL database, but the application has no DataSource. Set"
               + " spring.datasource.url or define a DataSource bean.",
           e);
     }
@@ -146,13 +176,23 @@ final class OrkaDatabase {
   }
 
   /** The timeout belongs to this statement, so the pooled connection keeps its own settings. */
-  private static void checkTables(Connection connection) {
+  private static void readTables(Connection connection) throws SQLException {
     try (var statement = connection.createStatement()) {
       statement.setQueryTimeout(TIMEOUT_SECONDS);
       statement.execute("select from orka.partition_claim, orka.held_key, orka.held_event limit 0");
+    }
+  }
+
+  private static boolean isMissingOrForbidden(SQLException e) {
+    return UNDEFINED_TABLE.equals(e.getSQLState())
+        || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState());
+  }
+
+  private static void checkTables(Connection connection) {
+    try {
+      readTables(connection);
     } catch (SQLException e) {
-      if (UNDEFINED_TABLE.equals(e.getSQLState())
-          || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+      if (isMissingOrForbidden(e)) {
         throw new IllegalStateException(
             "ORKA can't read its tables, and orka.migrate=false keeps it from creating them. Either "
                 + RUN_THE_SQL
