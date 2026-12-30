@@ -73,6 +73,23 @@ class UncoveredHoldsWarningTest {
     assertThat(output).doesNotContain("customer", "secret");
   }
 
+  @Test
+  void countsTheKeysInTablesOfAnotherOrkaVersion(CapturedOutput output) {
+    var database = TestDatabase.create();
+    PostgresSchema.migrate(database.connect());
+    hold(database, "orders", "payments", 2);
+    database.execute(
+        "alter table orka.held_event drop column record_timestamp_type,"
+            + " drop column record_leader_epoch");
+
+    app.withPropertyValues(database.settings()).run(UncoveredHoldsWarningTest::afterStartup);
+
+    assertThat(output.getOut().lines().filter(line -> line.contains(LOGGER)))
+        .singleElement()
+        .asString()
+        .contains("WARN", "group orders and topic payments: 2.");
+  }
+
   /** Most of these apps have nothing to do with ORKA's holds. */
   @Test
   void saysNothingWithoutTablesThatItMayRead(CapturedOutput output) throws SQLException {
@@ -159,7 +176,7 @@ class UncoveredHoldsWarningTest {
     for (int i = 0; i < keys; i++) {
       var partition = new GroupPartition(group, topic, i);
       byte[] key = ("customer " + i).getBytes(UTF_8);
-      var event = new RawEvent(i, 1234, key, new byte[] {9}, List.of());
+      var event = new RawEvent(i, 1234, "CreateTime", null, key, new byte[] {9}, List.of());
       store.hold(partition, store.raiseEpoch(partition), key, event, "secret", null);
     }
   }

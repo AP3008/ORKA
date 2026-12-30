@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import io.github.ap3008.orka.demo.HandlerRun;
 import io.github.ap3008.orka.demo.PaymentEvent;
@@ -16,10 +17,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.context.annotation.Configuration;
 
 /** The result files. The machine, commit and versions in them are the real ones. */
 class ResultTest {
@@ -81,7 +87,14 @@ class ResultTest {
               Stream.concat(
                   Stream.of("/warmUp", "/healthy/counts", "/failing/counts")
                       .flatMap(counts ->
-                          Stream.of("/sent", "/handled", "/unfinished", "/repeats", "/failedRuns")
+                          Stream.of(
+                                  "/sent",
+                                  "/handled",
+                                  "/dropped",
+                                  "/unfinished",
+                                  "/repeats",
+                                  "/outOfOrder",
+                                  "/failedRuns")
                               .map(field -> counts + field)),
                   Stream.of("/healthy", "/failing")
                       .flatMap(group ->
@@ -113,6 +126,64 @@ class ResultTest {
     assertHasFields(
         file, OUTCOME_FIELDS.stream().map(field -> "/maximum/steps/0/outcome" + field).toList());
   }
+
+  /**
+   * Reads the settings the way a run does, from an app that has the demo's own file but no
+   * listeners. The listeners have no other source for them.
+   */
+  @ParameterizedTest
+  @MethodSource
+  void fileOfEachSetupHasItsRetrySettings(Setup setup, Map<String, String> expected)
+      throws Exception {
+    Map<String, String> application;
+    var arguments = Runner.applicationSettings(setup, SMOKE);
+    try (var app = Runner.start(Empty.class, new Measurement(Set.of()), Map.of(), arguments)) {
+      application = Runner.settingsOf(app, setup, Set.of());
+    }
+
+    var file = result(COMMIT, setup, SMOKE, application, outcome(), null).write(folder);
+
+    var json = Result.JSON.readTree(file);
+    assertEquals(setup.toString(), json.at("/setup").asString());
+    assertEquals(setup, Result.JSON.readValue(file, Result.class).setup());
+    var retrySettings = new TreeMap<String, String>();
+    for (var setting : json.at("/application").properties()) {
+      if (setting.getKey().matches("demo\\.[^.]+\\..+|SeekUtils.*")) {
+        retrySettings.put(setting.getKey(), setting.getValue().asString());
+      }
+    }
+    assertEquals(expected, retrySettings);
+  }
+
+  static Stream<Arguments> fileOfEachSetupHasItsRetrySettings() {
+    return Stream.of(
+        arguments(Setup.A, Map.of()),
+        arguments(Setup.B_GROWING, blockingRetry("2")),
+        arguments(Setup.B_FIXED, blockingRetry("1")),
+        arguments(
+            Setup.C,
+            Map.of("SeekUtils.DEFAULT_BACK_OFF", "FixedBackOff[interval=0, maxAttempts=9]")),
+        arguments(
+            Setup.D,
+            Map.of(
+                "demo.retry-topic.attempts", "8",
+                "demo.retry-topic.delay", "1000",
+                "demo.retry-topic.multiplier", "2",
+                "demo.retry-topic.max-delay", "60000")),
+        arguments(Setup.E, Map.of()));
+  }
+
+  private static Map<String, String> blockingRetry(String multiplier) {
+    return Map.of(
+        "demo.blocking-retry.max-retries", "" + Long.MAX_VALUE,
+        "demo.blocking-retry.delay", "1000",
+        "demo.blocking-retry.multiplier", multiplier,
+        "demo.blocking-retry.max-delay", "60000",
+        "demo.blocking-retry.every-exception", "true");
+  }
+
+  @Configuration(proxyBeanMethods = false)
+  static class Empty {}
 
   /** The files will be public. */
   @Test
@@ -165,18 +236,26 @@ class ResultTest {
   }
 
   private Path search(Setup setup, Settings settings) throws Exception {
-    return result(COMMIT, setup, settings, null, new MaximumSearch.Maximum(501, List.of()))
+    var application = Runner.applicationSettings(setup, settings);
+    return result(
+            COMMIT, setup, settings, application, null, new MaximumSearch.Maximum(501, List.of()))
         .write(folder);
   }
 
   private static Result result(
       Setup setup, Settings settings, Outcome outcome, MaximumSearch.Maximum maximum)
       throws Exception {
-    return result(Commit.current(), setup, settings, outcome, maximum);
+    var application = Runner.applicationSettings(setup, settings);
+    return result(Commit.current(), setup, settings, application, outcome, maximum);
   }
 
   private static Result result(
-      Commit commit, Setup setup, Settings settings, Outcome outcome, MaximumSearch.Maximum maximum)
+      Commit commit,
+      Setup setup,
+      Settings settings,
+      Map<String, String> application,
+      Outcome outcome,
+      MaximumSearch.Maximum maximum)
       throws Exception {
     return new Result(
         "smoke",
@@ -187,7 +266,7 @@ class ResultTest {
         Versions.current("apache/kafka:0", "0"),
         settings,
         null,
-        Runner.applicationSettings(setup, settings),
+        application,
         Map.of("fsync", "on"),
         outcome,
         maximum);

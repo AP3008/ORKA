@@ -33,6 +33,8 @@ create table orka.held_event (
   record_value bytea,
   record_headers bytea,
   record_timestamp bigint,
+  record_timestamp_type text,
+  record_leader_epoch int,
   state text not null,
   attempts int not null default 0,
   last_error text,

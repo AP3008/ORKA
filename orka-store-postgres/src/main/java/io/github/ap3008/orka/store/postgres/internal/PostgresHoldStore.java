@@ -261,8 +261,9 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     transaction.update(
         "insert into orka.held_event"
             + " (group_id, topic, partition, record_offset, key_hash, record_key, record_value,"
-            + " record_headers, record_timestamp, state, attempts, last_error, held_at)"
-            + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD', ?, ?, now())",
+            + " record_headers, record_timestamp, record_timestamp_type, record_leader_epoch,"
+            + " state, attempts, last_error, held_at)"
+            + " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD', ?, ?, now())",
         partition,
         event.position(),
         keyHash,
@@ -270,6 +271,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
         event.value(),
         HeaderBytes.of(event.headers()),
         event.timestamp(),
+        event.timestampType(),
+        event.leaderEpoch(),
         attempts,
         error);
     transaction.update(
@@ -364,7 +367,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     transaction.update(
         "update orka.held_event set state = 'DONE', finished_at = now(), key_hash = null,"
             + " record_key = null, record_value = null, record_headers = null,"
-            + " record_timestamp = null, last_error = null"
+            + " record_timestamp = null, record_timestamp_type = null,"
+            + " record_leader_epoch = null, last_error = null"
             + THIS_PARTITION
             + " and record_offset = ? and state = 'HELD'",
         partition,
@@ -444,7 +448,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   private static List<Oldest> oldestHeld(
       Transaction transaction, GroupPartition partition, byte[] keyHash) throws SQLException {
     return transaction.query(
-        "select record_offset, record_timestamp, record_key, record_value, record_headers, attempts"
+        "select record_offset, record_timestamp, record_timestamp_type, record_leader_epoch,"
+            + " record_key, record_value, record_headers, attempts"
             + " from orka.held_event"
             + THIS_KEY
             + " and state = 'HELD' order by record_offset limit 1",
@@ -453,10 +458,12 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
                 new RawEvent(
                     row.getLong(1),
                     row.getLong(2),
-                    row.getBytes(3),
-                    row.getBytes(4),
-                    HeaderBytes.read(row.getBytes(5))),
-                row.getInt(6)),
+                    row.getString(3),
+                    row.getObject(4, Integer.class),
+                    row.getBytes(5),
+                    row.getBytes(6),
+                    HeaderBytes.read(row.getBytes(7))),
+                row.getInt(8)),
         partition,
         keyHash);
   }
@@ -690,7 +697,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     return transaction
         .query(
             "update orka.held_event set key_hash = null, record_key = null, record_value = null,"
-                + " record_headers = null, record_timestamp = null, last_error = null"
+                + " record_headers = null, record_timestamp = null, record_timestamp_type = null,"
+                + " record_leader_epoch = null, last_error = null"
                 + " where ctid = any (array(select ctid from orka.held_event"
                 + " where state = 'SKIPPED' and key_hash is not null"
                 + " and finished_at <= now() - ? * interval '1 microsecond'"

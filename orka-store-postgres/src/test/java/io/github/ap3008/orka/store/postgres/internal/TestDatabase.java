@@ -92,7 +92,7 @@ final class TestDatabase {
             prepare(
                 connection,
                 "select *, num_nonnulls(key_hash, record_key, record_value, record_headers,"
-                    + " record_timestamp, last_error) = 0 as wiped from orka.held_event"
+                    + " record_timestamp, record_timestamp_type, record_leader_epoch, last_error) = 0 as wiped from orka.held_event"
                     + " where group_id = ? and topic = ? and partition = ? and record_offset = ?"
                     + " and state = 'SKIPPED'",
                 partition,
@@ -116,6 +116,8 @@ final class TestDatabase {
         new RawEvent(
             row.getLong("record_offset"),
             row.getLong("record_timestamp"),
+            row.getString("record_timestamp_type"),
+            row.getObject("record_leader_epoch", Integer.class),
             row.getBytes("record_key"),
             row.getBytes("record_value"),
             HeaderBytes.read(row.getBytes("record_headers")));

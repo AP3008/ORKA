@@ -184,7 +184,7 @@ class StoreOperationsTest {
   private void hold(String group, int partition, long position, String key) {
     var id = new GroupPartition(group, "transfers", partition);
     var bytes = key == null ? null : key.getBytes(UTF_8);
-    var event = new RawEvent(position, 1234, bytes, new byte[] {9}, List.of());
+    var event = new RawEvent(position, 1234, "CreateTime", null, bytes, new byte[] {9}, List.of());
     byte[] hash = new byte[32];
     hash[0] = (byte) (position * 100);
     hash[31] = (byte) position;

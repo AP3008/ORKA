@@ -10,8 +10,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Component;
 
 /**
- * The {@code retry-topic} setup: Spring's retry topics with growing waits of 1, 2, 4, 8, 16, 32 and
- * 60 seconds. The seven retries span 123 seconds, so they outlast a failure of 60 seconds.
+ * The {@code retry-topic} setup: Spring's retry topics, by default with growing waits of 1, 2, 4,
+ * 8, 16, 32 and 60 seconds. The seven retries span 123 seconds, so they outlast a failure of 60
+ * seconds.
  */
 @Component
 @ConditionalOnProperty(name = "demo.setup", havingValue = "retry-topic")
@@ -26,8 +27,12 @@ class RetryTopicListener {
   }
 
   @RetryableTopic(
-      attempts = "8",
-      backOff = @BackOff(delay = 1_000, multiplier = 2, maxDelay = 60_000),
+      attempts = "${demo.retry-topic.attempts}",
+      backOff =
+          @BackOff(
+              delayString = "${demo.retry-topic.delay}",
+              multiplierString = "${demo.retry-topic.multiplier}",
+              maxDelayString = "${demo.retry-topic.max-delay}"),
       numPartitions = "${demo.partitions}")
   @KafkaListener(topics = "${demo.topic}")
   void onPayment(ConsumerRecord<String, PaymentEvent> record) throws InterruptedException {

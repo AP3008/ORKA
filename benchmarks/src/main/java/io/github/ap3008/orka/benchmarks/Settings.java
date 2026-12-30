@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.benchmarks;
 
+import io.github.ap3008.orka.demo.Traffic;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -9,8 +10,7 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * What can be chosen for a run. Every setup gets the same.
  *
- * @param customers how many there are. Customer 1 gets the most events (see {@link
- *     io.github.ap3008.orka.demo.Traffic}).
+ * @param customers how many there are. Customer 1 gets the most events (see {@link Traffic}).
  * @param connectionPool the most database connections of the app
  * @param eventsPerSecond the load, or 0 if it still has to be chosen
  * @param failingCustomers how many customers fail, starting with the busiest. They are measured
@@ -85,8 +85,9 @@ record Settings(
     return Duration.ofSeconds(warmUpSeconds);
   }
 
-  Duration traffic() {
-    return Duration.ofSeconds(warmUpSeconds + measuredSeconds);
+  Traffic traffic() {
+    var duration = Duration.ofSeconds(warmUpSeconds + measuredSeconds);
+    return new Traffic(customers, eventsPerSecond, duration, seed);
   }
 
   List<String> namesOfFailingCustomers() {

@@ -31,9 +31,12 @@ final class OrkaDatabase {
   private static final int TIMEOUT_SECONDS = 5;
   private static final String INSUFFICIENT_PRIVILEGE = "42501";
   private static final String UNDEFINED_TABLE = "42P01";
+  private static final String UNDEFINED_COLUMN = "42703";
+  private static final String SQL_FILES =
+      "the SQL files in io/github/ap3008/orka/store/postgres/migration of the orka-store-postgres"
+          + " jar";
   private static final String RUN_THE_SQL =
-      "create the schema 'orka', run the SQL files in io/github/ap3008/orka/store/postgres/migration"
-          + " of the orka-store-postgres jar in the order of their versions";
+      "create the schema 'orka', run " + SQL_FILES + " in the order of their versions";
 
   private final ListableBeanFactory beans;
   private final boolean migrate;
@@ -56,7 +59,9 @@ final class OrkaDatabase {
 
   /**
    * The store, or null if there is none to look into: no DataSource or no clear choice, another or
-   * too old database, no tables, or no right to read them. Creates nothing.
+   * too old database, no table {@code held_key}, or no right to read it. Creates nothing. The
+   * tables may be of another version of ORKA, so this is only for {@link
+   * PostgresHoldStore#countHolds}.
    *
    * @throws SQLException if the database failed, so that nobody knows
    */
@@ -74,11 +79,11 @@ final class OrkaDatabase {
         LOG.debug("This app's database is not one that ORKA supports");
         return null;
       }
-      readTables(connection);
+      read(connection, "select from orka.held_key limit 0");
       return new PostgresHoldStore(dataSource);
     } catch (SQLException e) {
       if (isMissingOrForbidden(e)) {
-        LOG.debug(e, "This app's database has no ORKA tables that it may read");
+        LOG.debug(e, "This app's database has no held keys that it may read");
         return null;
       }
       throw e;
@@ -188,10 +193,10 @@ final class OrkaDatabase {
   }
 
   /** The timeout belongs to this statement, so the pooled connection keeps its own settings. */
-  private static void readTables(Connection connection) throws SQLException {
+  private static void read(Connection connection, String sql) throws SQLException {
     try (var statement = connection.createStatement()) {
       statement.setQueryTimeout(TIMEOUT_SECONDS);
-      statement.execute("select from orka.partition_claim, orka.held_key, orka.held_event limit 0");
+      statement.execute(sql);
     }
   }
 
@@ -200,10 +205,27 @@ final class OrkaDatabase {
         || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState());
   }
 
+  /**
+   * Reads the newest columns, so that tables made by an older version are noticed at startup and
+   * not when the first event can't be held.
+   */
   private static void checkTables(Connection connection) {
     try {
-      readTables(connection);
+      read(
+          connection,
+          "select record_timestamp_type, record_leader_epoch"
+              + " from orka.partition_claim, orka.held_key, orka.held_event limit 0");
     } catch (SQLException e) {
+      if (UNDEFINED_COLUMN.equals(e.getSQLState())) {
+        throw new IllegalStateException(
+            "ORKA's tables are older than this version of ORKA, and orka.migrate=false keeps it from"
+                + " updating them. Run those of "
+                + SQL_FILES
+                + " that are newer than the tables, in the order of their versions. Tables from"
+                + " before version 0.1 can't be updated: drop the schema 'orka', which deletes every"
+                + " held event, create it again and run all of the files.",
+            e);
+      }
       if (isMissingOrForbidden(e)) {
         throw new IllegalStateException(
             "ORKA can't read its tables, and orka.migrate=false keeps it from creating them. Either "

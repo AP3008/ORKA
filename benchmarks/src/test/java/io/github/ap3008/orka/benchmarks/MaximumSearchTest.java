@@ -40,15 +40,20 @@ class MaximumSearchTest {
     assertFalse(MaximumSearch.isSustained(outcome(1_010, 0, false)));
     assertFalse(MaximumSearch.isSustained(outcome(5, 1, false)));
     assertFalse(MaximumSearch.isSustained(outcome(5, 0, true)));
+    assertFalse(MaximumSearch.isSustained(outcome(5, 0, false, 1)));
     assertFalse(MaximumSearch.isSustained(new Measurement(Set.of()).outcome(false)));
   }
 
   private static Outcome outcome(long delayMillis, long failedSends, boolean gaveUp) {
+    return outcome(delayMillis, failedSends, gaveUp, 0);
+  }
+
+  private static Outcome outcome(long delayMillis, long failedSends, boolean gaveUp, long dropped) {
     var histogram = new Histogram(3);
     histogram.recordValue(delayMillis * 1_000);
-    var counts = new Counts(1, 1, 0, 0, 0);
+    var counts = new Counts(1 + dropped, 1, dropped, 0, 0, 0, 0);
     var delays = Delays.of(histogram);
-    var none = new Group(new Counts(0, 0, 0, 0, 0), Delays.of(new Histogram(3)));
+    var none = new Group(new Counts(0, 0, 0, 0, 0, 0, 0), Delays.of(new Histogram(3)));
     return new Outcome(delays, failedSends, gaveUp, counts, new Group(counts, delays), none);
   }
 }
