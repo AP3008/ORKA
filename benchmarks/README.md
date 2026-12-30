@@ -12,6 +12,10 @@ One run sends generated traffic to one setup and writes one JSON file with every
 | Setup | What it is |
 |---|---|
 | `A` | A plain listener with nothing failing: `failureSeconds` is always 0 |
+| `B-growing` | Spring's blocking retry with ORKA's growing delays |
+| `B-fixed` | Spring's blocking retry every second |
+| `C` | Spring's default error handling, unchanged |
+| `D` | Spring's retry topics (`@RetryableTopic`) |
 | `E` | ORKA |
 
 | Size | Customers | Partitions | Warm-up | Measured |
@@ -36,12 +40,49 @@ Every setting in `Settings` can be changed by its name:
 ./gradlew :benchmarks:run --args='smoke E failingCustomers=10 failureDelaySeconds=1'
 ```
 
+Failures come in two kinds: at once, or after a run of 1 second with `failureDelaySeconds=1`.
+
+## How each setup is set
+
+Every setup gets the same events at the same times, handler, database, partitions and `consumerThreads`, and every one but `A` the same failures. They differ only in the values below. Those are under `application` in the result file, and the app has no other source for them.
+
+ORKA waits 1 s after the first failure, then doubles the wait up to 60 s, and makes every wait up to 20% shorter or longer at random. Spring has no random part here: its blocking retry could have one, but its retry topics fix their waits when the app starts, so both go without.
+
+**`B-growing` and `B-fixed`** (`demo.blocking-retry.*`)
+
+| Setting | Value | Spring's default | Reason |
+|---|---|---|---|
+| `max-retries` | 9223372036854775807, which is no limit | 9 | It must outlast the failure, or it would drop events |
+| `delay` | 1000 ms | none | ORKA's first delay |
+| `multiplier` | 2 in `B-growing`, 1 in `B-fixed` | none | ORKA's growth, or a retry every second. ORKA's growing delays alone could make Spring look worse than a well-tuned app, so both are measured. |
+| `max-delay` | 60000 ms | none | ORKA's longest delay. `B-fixed` never reaches it. |
+| `every-exception` | `true` | `false` | Spring gives up at once on some exception types. The failures here aren't of those types, so it changes nothing in a run. |
+
+**`C`** sets nothing. Its file has Spring's own constant, `SeekUtils.DEFAULT_BACK_OFF`: 9 retries without a wait, and then the event is dropped. With `failureDelaySeconds=1` those 10 runs take 10 seconds, so a shorter failure, such as the one of `smoke`, drops nothing.
+
+**`D`** (`demo.retry-topic.*`)
+
+| Setting | Value | Spring's default | Reason |
+|---|---|---|---|
+| `attempts` | 8, and more if `failureSeconds` is above 123 | 3 | It must outlast the failure, or it would drop events. The 7 waits between 8 attempts add up to 123 seconds. |
+| `delay` | 1000 ms | 1000 ms | ORKA's first delay |
+| `multiplier` | 2 | none | ORKA's growth |
+| `max-delay` | 60000 ms | none | ORKA's longest delay |
+| `demo.partitions` | the same as the main topic | 1 | One partition per retry topic would be a bottleneck |
+
+A wait in `D` is the shortest possible one: the event also waits for its turn in the retry topic. `D` has the same `consumerThreads` as the others, but for each of its topics: the main topic, one for each different wait, and the one for events that used up their attempts. With 8 attempts that is 9 topics, so 9 times as many consumer threads. `E` has 4 threads of its own for retries. `A`, `B-growing`, `B-fixed` and `C` have none.
+
+The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alternative that isn't measured in 0.1.
+
 ## What is measured
 
 - **Delay** runs from the time an event was *scheduled* to be sent, to the end of its first successful run. The schedule is fixed at the start, so a stall can't hide its own cost by holding up the generator.
 - Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
 - Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail. The same customers form the group in `A`, so its healthy customers are the same ones.
-- `unfinished` events never succeeded before the runner gave up, so their delay is **missing** from the histogram. Never quote a delay without that count. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so.
+- `unfinished` events hadn't succeeded when the runner gave up. They may be lost or only slow, and in `D` and `E` the runner can't tell which. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- The delay of `dropped` and `unfinished` events is **missing** from the histogram. Never quote a delay without those two counts.
+- `outOfOrder` events finished their first run, successful or not, before an earlier event of the same customer had succeeded. Earlier events that never succeeded are left out of this, or one dropped event would put all later ones of its customer out of order. So the count can be lower than the number of times ORKA's guarantee of order per key is broken: that guarantee doesn't allow a drop either.
 - `repeats` are successful runs of an event that had already succeeded. They don't change its delay. The run ends once nothing is unfinished, so later repeats aren't counted.
 - `generatorBehindMicros` is how late the events were really sent. If it is large, the setup didn't get the planned load.
 - The histograms are in HdrHistogram's compressed encoding, as Base64, so several files can be added up.

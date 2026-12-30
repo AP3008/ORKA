@@ -68,8 +68,8 @@ class MeasurementTest {
     handle(event("priya", 2), START, Duration.ofMillis(5));
 
     var outcome = measurement.outcome(false);
-    assertEquals(new Counts(1, 1, 0, 0, 0), outcome.warmUp());
-    assertEquals(new Counts(1, 1, 0, 0, 0), outcome.healthy().counts());
+    assertEquals(new Counts(1, 1, 0, 0, 0, 0, 0), outcome.warmUp());
+    assertEquals(new Counts(1, 1, 0, 0, 0, 0, 0), outcome.healthy().counts());
     assertEquals(1, decode(outcome.healthy()).getTotalCount());
     assertMillis(5, outcome.healthy().delayMicros().maximum());
   }
@@ -93,7 +93,7 @@ class MeasurementTest {
     finish(event, START, START.plusMillis(9_000), true);
 
     var failing = measurement.outcome(false).failing();
-    assertEquals(new Counts(1, 1, 0, 1, 1), failing.counts());
+    assertEquals(new Counts(1, 1, 0, 0, 1, 0, 1), failing.counts());
     assertEquals(1, decode(failing).getTotalCount());
     assertMillis(1_000, failing.delayMicros().maximum());
   }
@@ -106,8 +106,53 @@ class MeasurementTest {
 
     var outcome = measurement.outcome(true);
     assertEquals(2, measurement.unfinished());
-    assertEquals(new Counts(2, 0, 2, 0, 1), outcome.failing().counts());
+    assertEquals(new Counts(2, 0, 0, 2, 0, 0, 1), outcome.failing().counts());
     assertNull(outcome.failing().delayMicros().p99());
+  }
+
+  /** G1. Without giving up, the runner knows that Kafka's progress is past these events. */
+  @Test
+  void eventsThatNeverSucceedAreDroppedIfTheRunnerDidNotGiveUp() {
+    measurement.sent(event("sam", 1), START, START);
+    measurement.sent(event("sam", 2), START, START);
+    finish(event("sam", 1), START, START.plusMillis(10), false);
+    finish(event("sam", 2), START, START.plusMillis(20), true);
+
+    var outcome = measurement.outcome(false);
+    assertEquals(new Counts(2, 1, 1, 0, 0, 0, 1), outcome.failing().counts());
+  }
+
+  /** G2. Events 2 and 3 run while event 1 is unfinished, and event 4 runs after it. */
+  @Test
+  void eventsThatRunBeforeAnEarlierOneSucceedsAreOutOfOrder() {
+    finish(event("sam", 1), START, START.plusMillis(10), false);
+    finish(event("sam", 2), START, START.plusMillis(20), false);
+    finish(event("sam", 3), START, START.plusMillis(30), true);
+    finish(event("priya", 2), START, START.plusMillis(35), true);
+    finish(event("sam", 2), START, START.plusMillis(40), true);
+    finish(event("sam", 1), START, START.plusMillis(50), true);
+    finish(event("sam", 4), START, START.plusMillis(60), true);
+    finish(event("sam", 1), START, START.plusMillis(70), true);
+
+    var outcome = measurement.outcome(false);
+    assertEquals(2, outcome.failing().counts().outOfOrder());
+    assertEquals(0, outcome.healthy().counts().outOfOrder());
+  }
+
+  @Test
+  void outOfOrderEventsOfTheWarmUpAreCountedApart() {
+    var warmUp = START.minusSeconds(1);
+    for (var number : List.of(1, 2)) {
+      measurement.sent(event("sam", number), warmUp, warmUp);
+    }
+    measurement.sent(event("sam", 3), START, START);
+    finish(event("sam", 2), warmUp, START.plusMillis(10), true);
+    finish(event("sam", 3), START, START.plusMillis(20), true);
+    finish(event("sam", 1), warmUp, START.plusMillis(30), true);
+
+    var outcome = measurement.outcome(false);
+    assertEquals(1, outcome.warmUp().outOfOrder());
+    assertEquals(1, outcome.failing().counts().outOfOrder());
   }
 
   @Test

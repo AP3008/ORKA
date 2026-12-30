@@ -5,12 +5,90 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class SettingsTest {
+
+  /** Compares what reaches the sender, so a setting that differs between the setups shows up. */
+  @Test
+  void everySetupIsSentTheSameEventsAtTheSameTimes() throws Exception {
+    var baseline = sentTo(Setup.A);
+
+    assertEquals(1_000, baseline.size());
+    for (var setup : Setup.values()) {
+      assertEquals(baseline, sentTo(setup), setup.toString());
+    }
+  }
+
+  private static List<String> sentTo(Setup setup) throws Exception {
+    var sent = new ArrayList<String>();
+    var start = Instant.EPOCH;
+    Schedule.send(
+        Benchmark.settings("smoke", setup, false, Map.of()).traffic(),
+        start,
+        () -> start,
+        wait -> {},
+        new Measurement(Set.of()),
+        (event, scheduled) -> {
+          sent.add(scheduled + " " + event);
+          return CompletableFuture.completedFuture(null);
+        });
+    return sent;
+  }
+
+  /** Every setup but A also gets the same failures. */
+  @Test
+  void setupsDifferOnlyInTheirRetrySettings() {
+    var settings = Benchmark.settings("full", Setup.E, false, Map.of("eventsPerSecond", "100"));
+    var shared = Runner.applicationSettings(Setup.E, settings);
+    for (var setup : Setup.values()) {
+      if (setup != Setup.A) {
+        assertEquals(
+            settings, Benchmark.settings("full", setup, false, Map.of("eventsPerSecond", "100")));
+      }
+      var own = new HashMap<>(Runner.applicationSettings(setup, settings));
+      own.keySet().removeIf(name -> name.startsWith("demo." + setup.demoSetup + "."));
+      own.put("demo.setup", "orka");
+      assertEquals(shared, own);
+    }
+  }
+
+  @Test
+  void setupsHaveTheNamesOfTheTicket() {
+    assertEquals(
+        List.of("A", "B-growing", "B-fixed", "C", "D", "E"),
+        Stream.of(Setup.values()).map(Setup::toString).toList());
+    assertEquals(Setup.B_GROWING, Setup.of("B-growing"));
+    assertThrows(IllegalArgumentException.class, () -> Setup.of("B"));
+  }
+
+  /** Otherwise D would drop events, which the longer waits of the others don't do. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 2, 60, 123, 124, 183, 184, 300})
+  void retryTopicsOutlastTheFailure(int failureSeconds) {
+    var settings = Settings.of("full").with(Map.of("failureStartSeconds", "0"));
+    settings = settings.with(Map.of("failureSeconds", "" + failureSeconds));
+
+    var attempts =
+        Integer.parseInt(
+            Runner.applicationSettings(Setup.D, settings).get("demo.retry-topic.attempts"));
+
+    var waits = new ArrayList<>(List.of(1, 2, 4, 8, 16, 32));
+    while (waits.size() < attempts - 1) {
+      waits.add(60);
+    }
+    assertTrue(waits.stream().mapToInt(Integer::intValue).sum() >= failureSeconds);
+  }
 
   /** The sizes from the ticket. Only a smoke run may be this small. */
   @Test

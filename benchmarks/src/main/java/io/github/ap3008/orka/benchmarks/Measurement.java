@@ -15,8 +15,8 @@ import org.HdrHistogram.Histogram;
  * Measures the delay of every event: from the time it was scheduled to be sent, to the end of its
  * first successful run. Whether an event belongs to the warm-up also depends on its scheduled time.
  *
- * <p>It keeps one bit per event instead of the event, because millions of objects in the measured
- * process would cause garbage collection pauses that are measured too.
+ * <p>It keeps three bits per event instead of the event, because millions of objects in the
+ * measured process would cause garbage collection pauses that are measured too.
  *
  * <p>Delays are read from the system clock. If that is set back during a run, a delay can't get
  * shorter than zero.
@@ -29,20 +29,37 @@ final class Measurement extends RunLog {
     long sent;
     long handled;
     long repeats;
+    long outOfOrder;
     long failedRuns;
     final Histogram delays = new Histogram(DIGITS);
 
-    Counts counts() {
-      return new Counts(sent, handled, sent - handled, repeats, failedRuns);
+    Counts counts(boolean gaveUp) {
+      var missing = sent - handled;
+      return new Counts(
+          sent,
+          handled,
+          gaveUp ? 0 : missing,
+          gaveUp ? missing : 0,
+          repeats,
+          outOfOrder,
+          failedRuns);
     }
 
-    Group group() {
-      return new Group(counts(), Delays.of(delays));
+    Group group(boolean gaveUp) {
+      return new Group(counts(gaveUp), Delays.of(delays));
     }
   }
 
+  /** What is known of one customer's events, by their sequence numbers. */
+  private static final class Customer {
+    final BitSet handled = new BitSet();
+    final BitSet ran = new BitSet();
+    final BitSet ranInOrder = new BitSet();
+    long lastOfWarmUp;
+  }
+
   private final Set<String> failingCustomers;
-  private final Map<String, BitSet> handled = new HashMap<>();
+  private final Map<String, Customer> customers = new HashMap<>();
   private final Histogram generatorBehind = new Histogram(DIGITS);
   private final Tally warmUp = new Tally();
   private final Tally healthy = new Tally();
@@ -62,7 +79,9 @@ final class Measurement extends RunLog {
   /** Notes an event that is about to be sent. */
   synchronized void sent(PaymentEvent event, Instant scheduled, Instant now) {
     tally(event.customer(), scheduled).sent++;
-    if (!scheduled.isBefore(measuredFrom)) {
+    if (scheduled.isBefore(measuredFrom)) {
+      customer(event.customer()).lastOfWarmUp = event.sequenceNumber();
+    } else {
       generatorBehind.recordValue(micros(scheduled, now));
     }
   }
@@ -74,43 +93,67 @@ final class Measurement extends RunLog {
   @Override
   protected synchronized void add(HandlerRun run) {
     var tally = tally(run.customer(), run.scheduledSendTime());
+    var customer = customer(run.customer());
+    var number = Math.toIntExact(run.sequenceNumber());
+    if (!customer.ran.get(number)) {
+      customer.ran.set(number);
+      customer.ranInOrder.set(number);
+    }
     if (!run.succeeded()) {
       tally.failedRuns++;
       return;
     }
-    var numbers = handled.computeIfAbsent(run.customer(), customer -> new BitSet());
-    var number = Math.toIntExact(run.sequenceNumber());
-    if (numbers.get(number)) {
+    if (customer.handled.get(number)) {
       tally.repeats++;
       return;
     }
-    numbers.set(number);
+    customer.handled.set(number);
     tally.handled++;
     tally.delays.recordValue(micros(run.scheduledSendTime(), run.finishTime()));
+    var later = customer.ranInOrder;
+    for (int i = later.nextSetBit(number + 1); i >= 0; i = later.nextSetBit(i + 1)) {
+      later.clear(i);
+      (i <= customer.lastOfWarmUp ? warmUp : group(run.customer())).outOfOrder++;
+    }
+  }
+
+  /** How many events, also of the warm-up, were sent or should have been. */
+  synchronized long sent() {
+    return warmUp.sent + healthy.sent + failing.sent;
   }
 
   /** How many events, also of the warm-up, have no successful run yet. */
   synchronized long unfinished() {
-    return warmUp.counts().unfinished()
-        + healthy.counts().unfinished()
-        + failing.counts().unfinished();
+    return sent() - warmUp.handled - healthy.handled - failing.handled;
   }
 
+  /**
+   * @param gaveUp whether events without a successful run might still get one. If not, the setup
+   *     dropped them.
+   */
   synchronized Outcome outcome(boolean gaveUp) {
     return new Outcome(
         Delays.of(generatorBehind),
         failedSends,
         gaveUp,
-        warmUp.counts(),
-        healthy.group(),
-        failing.group());
+        warmUp.counts(gaveUp),
+        healthy.group(gaveUp),
+        failing.group(gaveUp));
   }
 
   private Tally tally(String customer, Instant scheduled) {
     if (scheduled.isBefore(measuredFrom)) {
       return warmUp;
     }
+    return group(customer);
+  }
+
+  private Tally group(String customer) {
     return failingCustomers.contains(customer) ? failing : healthy;
+  }
+
+  private Customer customer(String name) {
+    return customers.computeIfAbsent(name, unknown -> new Customer());
   }
 
   private static long micros(Instant from, Instant to) {
