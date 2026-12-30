@@ -219,7 +219,7 @@ final class Runner {
     for (var source : environment.getPropertySources()) {
       if (source instanceof EnumerablePropertySource<?> properties) {
         for (var name : properties.getPropertyNames()) {
-          if (name.matches(names)
+          if ((name.matches(names) || name.equals("logging.level.root"))
               && !connections.contains(name)
               && !name.equals("spring.application.pid")) {
             settings.put(name, environment.getProperty(name));

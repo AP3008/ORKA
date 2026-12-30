@@ -14,6 +14,8 @@ import java.util.function.ToLongFunction;
 import java.util.stream.DoubleStream;
 
 final class Report {
+  private static final List<Integer> RANKS = List.of(1, 100);
+
   private Report() {}
 
   private record Range(double median, double low, double high) {
@@ -24,6 +26,7 @@ final class Report {
     }
 
     private static String number(double value) {
+      if (Double.isNaN(value)) return "n/a";
       return BigDecimal.valueOf(value)
           .round(new MathContext(9))
           .stripTrailingZeros()
@@ -32,12 +35,16 @@ final class Report {
 
     @Override
     public String toString() {
+      if (Double.isNaN(median)) return "n/a";
       return number(median) + " [" + number(low) + "–" + number(high) + "]";
     }
   }
 
   private record Row(int rank, Setup setup, List<Outcome> runs) {
     Range delay(Function<Delays, Long> percentile) {
+      if (runs.stream().anyMatch(run -> run.healthy().counts().handled() == 0)) {
+        return new Range(Double.NaN, Double.NaN, Double.NaN);
+      }
       return Range.of(
           runs.stream().mapToDouble(run -> percentile.apply(run.healthy().delayMicros())));
     }
@@ -66,6 +73,17 @@ final class Report {
     }
     if (results.isEmpty()) throw new IllegalArgumentException("No comparison files.");
     var first = results.getFirst();
+    var rows = rows(results);
+    var title =
+        first.size().equals("trial")
+            ? "trial run on a shared machine, not a headline result"
+            : first.size();
+    Files.writeString(folder.resolve("report.md"), markdown(title, first, rows));
+    Files.writeString(folder.resolve("report.svg"), chart(title, rows));
+  }
+
+  private static List<Row> rows(List<Result> results) {
+    var first = results.getFirst();
     var setups = EnumSet.noneOf(Setup.class);
 
     for (var result : results) {
@@ -85,7 +103,7 @@ final class Report {
           || !result.machine().equals(first.machine())
           || !result.size().equals(first.size())
           || !settings.equals(expected)
-          || (rank != 1 && rank != 100)
+          || !RANKS.contains(rank)
           || result.halfOfMaximum() == null
           || !result.halfOfMaximum().equals(first.halfOfMaximum())
           || result.halfOfMaximum().eventsPerSecond() != settings.eventsPerSecond()
@@ -102,7 +120,7 @@ final class Report {
       setups.add(result.setup());
     }
     var rows = new ArrayList<Row>();
-    for (int rank : List.of(1, 100)) {
+    for (int rank : RANKS) {
       for (var setup : setups) {
         var runs =
             results.stream()
@@ -116,10 +134,10 @@ final class Report {
         rows.add(new Row(rank, setup, runs));
       }
     }
-    var title =
-        first.size().equals("trial")
-            ? "trial run on a shared machine, not a headline result"
-            : first.size();
+    return rows;
+  }
+
+  private static String markdown(String title, Result first, List<Row> rows) {
     var table = new StringBuilder("# Healthy customer delay — " + title + "\n\n");
     table
         .append("Commit `")
@@ -157,7 +175,7 @@ final class Report {
     table.append(
         """
 
-        Dropped and unfinished events have no delay sample. D and E cannot distinguish loss from slow handling.
+        Dropped and unfinished events have no delay sample. A run with no healthy successes makes delays n/a. D and E cannot distinguish loss from slow handling.
         Events behind a dropped event do not count as out of order, understating G2 violations for C.
         A excludes the same customer but has no failure. B and D have no jitter, E has ±20%%.
         D uses the same concurrency per topic across 9 topics sharing one pool of %d connections.
@@ -166,23 +184,26 @@ final class Report {
         ![Healthy p99](report.svg)
         """
             .formatted(first.settings().connectionPool()));
-    Files.writeString(folder.resolve("report.md"), table);
-    Files.writeString(folder.resolve("report.svg"), chart(title, rows));
+    return table.toString();
   }
 
   private static String chart(String title, List<Row> rows) {
     var svg =
         new StringBuilder(
             """
-            <svg xmlns="http://www.w3.org/2000/svg" width="1250" height="%d" font-family="sans-serif" font-size="14" fill="#172943">
+            <svg xmlns="http://www.w3.org/2000/svg" width="1570" height="%d" font-family="sans-serif" font-size="14" fill="#172943">
             <rect width="100%%" height="100%%" fill="white"/>
             <text x="15" y="24">%s</text>
             <text x="15" y="52">Rank / setup</text><text x="160" y="52">Median healthy p99 (µs, linear)</text>
-            <text x="590" y="52">Dropped / million [range]</text><text x="915" y="52">Unfinished / million [range]</text>
+            <text x="590" y="52">Dropped / million [range]</text><text x="915" y="52">Out of order / million [range]</text><text x="1240" y="52">Unfinished / million [range]</text>
             """
-                .formatted(70 + rows.size() * 32, title));
+                .formatted(120 + rows.size() * 32, title));
     double max =
-        rows.stream().mapToDouble(row -> row.delay(Delays::p99).median()).max().orElseThrow();
+        rows.stream()
+            .mapToDouble(row -> row.delay(Delays::p99).median())
+            .filter(Double::isFinite)
+            .max()
+            .orElse(0);
     int y = 84;
     for (var row : rows) {
       double p99 = row.delay(Delays::p99).median();
@@ -190,7 +211,7 @@ final class Report {
       svg.append(
           """
           <text x="15" y="%d">%d / %s</text><rect x="160" y="%d" width="%d" height="16" fill="#176688"/>
-          <text x="%d" y="%d">%s</text><text x="590" y="%d">%s</text><text x="915" y="%d">%s</text>
+          <text x="%d" y="%d">%s</text><text x="590" y="%d">%s</text><text x="915" y="%d">%s</text><text x="1240" y="%d">%s</text>
           """
               .formatted(
                   y,
@@ -204,9 +225,18 @@ final class Report {
                   y,
                   row.rate(Counts::dropped),
                   y,
+                  row.rate(Counts::outOfOrder),
+                  y,
                   row.rate(Counts::unfinished)));
       y += 32;
     }
-    return svg.append("</svg>\n").toString();
+    return svg.append(
+            """
+            <text x="15" y="%d">Events behind dropped events are excluded from out-of-order counts, understating G2 violations. D and E cannot distinguish loss from slow handling.</text>
+            <text x="15" y="%d">D shares one pool across 9 topics with separate consumers. E partition stops and hold limits are unmeasured. Missing events have no delay sample.</text>
+            </svg>
+            """
+                .formatted(y, y + 24))
+        .toString();
   }
 }

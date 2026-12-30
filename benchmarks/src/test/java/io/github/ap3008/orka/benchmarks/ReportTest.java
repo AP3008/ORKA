@@ -29,7 +29,10 @@ class ReportTest {
         table.contains(
             "| C | 20 [10–30] | 40 [20–60] | 60 [30–90] | 100000 [100000–100000] | 200000 [200000–200000] | 0 [0–0] | 300000 [300000–300000] |"),
         table);
-    assertTrue(Files.readString(folder.resolve("report.svg")).contains(">40</text>"));
+    var chart = Files.readString(folder.resolve("report.svg"));
+    assertTrue(chart.contains(">40</text>"));
+    assertTrue(chart.contains(">200000 [200000–200000]</text>"));
+    assertTrue(chart.contains("G2"));
   }
 
   @Test
@@ -54,6 +57,29 @@ class ReportTest {
         .put("failedRuns", 0);
     Result.JSON.writeValue(file, json);
     assertThrows(IllegalArgumentException.class, () -> Report.write(folder));
+  }
+
+  @Test
+  void reportsMissingHealthySamplesWithoutHidingUnfinishedEvents() throws Exception {
+    write(1, 10);
+    var file = write(100, 10);
+    var json = Result.JSON.readTree(file);
+    var healthy = (tools.jackson.databind.node.ObjectNode) json.at("/outcome/healthy");
+    healthy.putObject("delayMicros");
+    healthy
+        .putObject("counts")
+        .put("sent", 7)
+        .put("unfinished", 7)
+        .put("handled", 0)
+        .put("failedRuns", 0)
+        .put("repeats", 0)
+        .put("outOfOrder", 0)
+        .put("dropped", 0);
+    Result.JSON.writeValue(file, json);
+    Report.write(folder);
+    var table = Files.readString(folder.resolve("report.md"));
+    assertTrue(table.contains("| C | n/a | n/a | n/a |"));
+    assertTrue(table.contains("700000 [700000–700000]"));
   }
 
   @ParameterizedTest

@@ -10,11 +10,17 @@ delay=$2
 shift 2
 [[ "$delay" == 0 || "$delay" == 1 ]]
 (( $# > 0 ))
+seen=" "
 for setup in "$@"; do
   case "$setup" in
     A|B-growing|B-fixed|C|D|E) ;;
     *) echo "Unknown setup" >&2; exit 1 ;;
   esac
+  if [[ "$seen" == *" $setup "* ]]; then
+    echo "Duplicate setup" >&2
+    exit 1
+  fi
+  seen+="$setup "
 done
 
 run() {
