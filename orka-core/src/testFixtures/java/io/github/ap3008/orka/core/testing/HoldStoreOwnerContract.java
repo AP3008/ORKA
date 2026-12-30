@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.internal.RawEvent.Header;
@@ -42,8 +43,8 @@ public abstract class HoldStoreOwnerContract {
   /** Records a held event as handled and, if it was the key's last one, lifts the hold. */
   protected abstract void finish(GroupPartition partition, long position);
 
-  /** Records a held event as skipped by an operator and, if it was the last one, lifts the hold. */
-  protected abstract void skip(GroupPartition partition, long position);
+  /** The operator's half of the same store. */
+  protected abstract OperatorStore operators();
 
   /** The held event at a position, or empty if there is none or it is no longer held. */
   protected abstract Optional<HeldEvent> heldEvent(GroupPartition partition, long position);
@@ -197,7 +198,7 @@ public abstract class HoldStoreOwnerContract {
     }
     finish(PARTITION, 1);
     finish(PARTITION, 2);
-    skip(PARTITION, 3);
+    operators().skip(PARTITION, SAM, 3, "Ada", "bad data");
     finish(PARTITION, 4);
     finish(PARTITION, 6);
 
@@ -253,7 +254,7 @@ public abstract class HoldStoreOwnerContract {
   void g1StoringNeverDeletesASkippedEvent() {
     long epoch = store().raiseEpoch(PARTITION);
     store().hold(PARTITION, epoch, SAM, event(1), ERROR, RETRY);
-    skip(PARTITION, 1);
+    operators().skip(PARTITION, SAM, 1, "Ada", "bad data");
 
     store().hold(PARTITION, epoch, SAM, event(2), ERROR, RETRY);
 

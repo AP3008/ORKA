@@ -48,3 +48,6 @@ create index held_event_held on orka.held_event (group_id, topic, partition, key
 
 create index held_event_done on orka.held_event (group_id, topic, partition, record_offset)
   where state = 'DONE';
+
+create index held_event_skipped on orka.held_event (finished_at)
+  where state = 'SKIPPED' and key_hash is not null;

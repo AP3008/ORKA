@@ -6,6 +6,8 @@ import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.SkipRefusedException;
+import io.github.ap3008.orka.core.internal.SkipRefusedException.Refusal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -44,8 +46,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   /** Counts from when it runs, not from the transaction's start, which may be a lock wait ago. */
   private static final String FROM_NOW = "clock_timestamp() + ? * interval '1 microsecond'";
 
-  /** Few enough that the owner of their partition hardly waits. */
-  private static final int KEYS_PER_TRANSACTION = 500;
+  /** Few enough that the owner of their partition hardly waits, and no statement times out. */
+  private static final int ROWS_PER_TRANSACTION = 500;
 
   private final DataSource dataSource;
 
@@ -506,14 +508,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   @Override
   public Retry retry(GroupPartition partition, byte[] keyHash) {
     return inTransaction(transaction -> {
-      var running =
-          transaction.query(
-              "select coalesce(lease_until > now(), false) from orka.held_key"
-                  + THIS_KEY
-                  + " for update",
-              row -> row.getBoolean(1),
-              partition,
-              keyHash);
+      var running = lockAndSeeIfRunning(transaction, partition, keyHash);
       if (running.isEmpty()) {
         return Retry.NOT_ON_HOLD;
       }
@@ -524,6 +519,16 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
           transaction, partition.group(), partition.topic(), List.of(new Key(partition, keyHash)));
       return Retry.DUE;
     });
+  }
+
+  /** Locks the key's hold. Returns whether it has a live lease, or nothing if there is no hold. */
+  private static List<Boolean> lockAndSeeIfRunning(
+      Transaction transaction, GroupPartition partition, byte[] keyHash) throws SQLException {
+    return transaction.query(
+        "select coalesce(lease_until > now(), false) from orka.held_key" + THIS_KEY + " for update",
+        row -> row.getBoolean(1),
+        partition,
+        keyHash);
   }
 
   @Override
@@ -557,7 +562,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
             row -> new Key(new GroupPartition(group, topic, row.getInt(1)), row.getBytes(2)),
             after.partition(),
             after.hash(),
-            KEYS_PER_TRANSACTION);
+            ROWS_PER_TRANSACTION);
     makeDue(transaction, group, topic, keys);
     return keys;
   }
@@ -602,6 +607,90 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
         topic,
         group,
         topic);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>These must stay separate statements, for the same reason as in {@link #claim(Transaction,
+   * String, String, Duration)}: while this waits for the key's lock, a replay can start, a worker
+   * can finish the event, and the owner can store another one.
+   */
+  @Override
+  public void skip(
+      GroupPartition partition, byte[] keyHash, long position, String operator, String reason) {
+    if (operator.isBlank()) {
+      throw new SkipRefusedException(Refusal.BLANK_OPERATOR);
+    }
+    if (reason.isBlank()) {
+      throw new SkipRefusedException(Refusal.BLANK_REASON);
+    }
+    inTransaction(transaction -> {
+      var running = lockAndSeeIfRunning(transaction, partition, keyHash);
+      if (running.isEmpty()) {
+        throw new SkipRefusedException(Refusal.NOT_ON_HOLD);
+      }
+      if (running.get(0)) {
+        throw new SkipRefusedException(Refusal.RUNNING);
+      }
+      if (isReplaying(transaction, partition)) {
+        throw new SkipRefusedException(Refusal.REPLAYING);
+      }
+      if (oldestHeld(transaction, partition, keyHash).get(0).event().position() != position) {
+        throw new SkipRefusedException(Refusal.NOT_OLDEST);
+      }
+      transaction.update(
+          "update orka.held_event set state = 'SKIPPED', finished_at = clock_timestamp(),"
+              + " skipped_by = ?, skip_reason = ?"
+              + THIS_PARTITION
+              + " and record_offset = ?",
+          operator,
+          reason,
+          partition,
+          position);
+      if (oldestHeld(transaction, partition, keyHash).isEmpty()) {
+        transaction.update("delete from orka.held_key" + THIS_KEY, partition, keyHash);
+      } else {
+        makeDue(
+            transaction,
+            partition.group(),
+            partition.topic(),
+            List.of(new Key(partition, keyHash)));
+      }
+      return true;
+    });
+  }
+
+  @Override
+  public void wipeSkipped(Duration retention) {
+    if (retention.isNegative() || retention.isZero()) {
+      throw new IllegalArgumentException("The retention must be above 0, but is " + retention);
+    }
+    int wiped;
+    do {
+      wiped = inTransaction(transaction -> wipeNextSkipped(transaction, retention));
+    } while (wiped == ROWS_PER_TRANSACTION);
+  }
+
+  /**
+   * The index {@code held_event_skipped} has only the events that aren't wiped yet. Its condition
+   * must be repeated here, or PostgreSQL reads the whole table. The rows are found again by their
+   * place, because without statistics a join could read the whole table too.
+   */
+  private static int wipeNextSkipped(Transaction transaction, Duration retention)
+      throws SQLException {
+    return transaction
+        .query(
+            "update orka.held_event set key_hash = null, record_key = null, record_value = null,"
+                + " record_headers = null, record_timestamp = null, last_error = null"
+                + " where ctid = any (array(select ctid from orka.held_event"
+                + " where state = 'SKIPPED' and key_hash is not null"
+                + " and finished_at <= now() - ? * interval '1 microsecond'"
+                + " order by finished_at limit ? for update skip locked)) returning 1",
+            row -> true,
+            micros(retention),
+            ROWS_PER_TRANSACTION)
+        .size();
   }
 
   private static long micros(Duration duration) {

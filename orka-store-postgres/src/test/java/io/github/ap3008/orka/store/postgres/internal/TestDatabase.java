@@ -3,6 +3,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.testing.HeldEvent;
+import io.github.ap3008.orka.core.testing.SkippedEvent;
 import io.github.ap3008.orka.core.testing.TestVersions;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -80,6 +81,32 @@ final class TestDatabase {
                 position)) {
       try (var row = statement.executeQuery()) {
         return row.next() ? Optional.of(heldEvent(row)) : Optional.empty();
+      }
+    }
+  }
+
+  static Optional<SkippedEvent> skippedEvent(
+      DataSource database, GroupPartition partition, long position) throws SQLException {
+    try (var connection = database.getConnection();
+        var statement =
+            prepare(
+                connection,
+                "select *, num_nonnulls(key_hash, record_key, record_value, record_headers,"
+                    + " record_timestamp, last_error) = 0 as wiped from orka.held_event"
+                    + " where group_id = ? and topic = ? and partition = ? and record_offset = ?"
+                    + " and state = 'SKIPPED'",
+                partition,
+                position)) {
+      try (var row = statement.executeQuery()) {
+        if (!row.next()) {
+          return Optional.empty();
+        }
+        return Optional.of(
+            new SkippedEvent(
+                row.getBoolean("wiped") ? null : heldEvent(row),
+                row.getString("skipped_by"),
+                row.getString("skip_reason"),
+                row.getObject("finished_at", OffsetDateTime.class).toInstant()));
       }
     }
   }

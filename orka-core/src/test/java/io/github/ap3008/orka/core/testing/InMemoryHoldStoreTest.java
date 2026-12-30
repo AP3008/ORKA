@@ -2,6 +2,7 @@ package io.github.ap3008.orka.core.testing;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -20,8 +21,8 @@ class InMemoryHoldStoreTest extends HoldStoreOwnerContract {
   }
 
   @Override
-  protected void skip(GroupPartition partition, long position) {
-    store.skip(partition, position);
+  protected OperatorStore operators() {
+    return store;
   }
 
   @Override

@@ -1,12 +1,13 @@
 package io.github.ap3008.orka.core.internal;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The operator's half of the store: which keys are on hold, and retries on demand. All times come
- * from the store's own clock, and every method is safe to call from several threads.
+ * The operator's half of the store: which keys are on hold, retries on demand, and skips. All times
+ * come from the store's own clock, and every method is safe to call from several threads.
  */
 public interface OperatorStore {
 
@@ -90,7 +91,7 @@ public interface OperatorStore {
 
   /**
    * Does the same as {@link #retry} for every key of a group and topic that was on hold when this
-   * was called. Unlike the other methods it uses several transactions, so that no owner or worker
+   * was called. Unlike {@link #retry} it uses several transactions, so that no owner or worker
    * waits for all of the keys. If it throws, some keys may be due already. Repeating it is
    * harmless.
    *
@@ -98,4 +99,42 @@ public interface OperatorStore {
    *     are left alone
    */
   int retryAll(String group, String topic);
+
+  /**
+   * Skips a key's oldest held event: records that it will never be handled, and who decided that,
+   * why and when. It never runs again, not even in a replay. The key's next held event is due now,
+   * as after {@link #retry}. If there is none, the hold is lifted.
+   *
+   * <p>A live lease is never taken away. An expired one is lost, so the result of a worker that
+   * still has it is not recorded.
+   *
+   * <p>Any exception but {@link SkipRefusedException} means that the store failed, and that the
+   * caller can't know whether the event is skipped. Repeating the call never skips another event.
+   * If the first call took effect, the second is refused, because the event is no longer its key's
+   * oldest held event or the key is no longer on hold. While the next event is running or the
+   * partition is replaying, that is the reason given instead.
+   *
+   * @param position the event's position, for example from {@link HeldKey#oldestPosition}
+   * @param operator the operator's name, kept forever; not blank, and without NUL characters, which
+   *     PostgreSQL can't store: the call then fails each time and skips nothing
+   * @param reason why the event is skipped, kept forever; the same rules apply
+   * @throws SkipRefusedException if the name or the reason is blank, the key is not on hold, a
+   *     worker has a live lease on it, the partition is replaying, or the event is not the key's
+   *     oldest held event; nothing changed
+   */
+  void skip(
+      GroupPartition partition, byte[] keyHash, long position, String operator, String reason);
+
+  /**
+   * Wipes the contents of every event, of any group and topic, that was skipped at least this long
+   * ago: key, key hash, value, headers, timestamp and error text. Its position stays, so that it
+   * never runs again, and so does the record of who skipped it, why and when (ADR 0005).
+   *
+   * <p>Like {@link #retryAll} it uses several transactions, and repeating it is harmless. It leaves
+   * out events that another call is wiping right now.
+   *
+   * @param retention more than 0
+   * @throws IllegalArgumentException if the retention is 0 or less
+   */
+  void wipeSkipped(Duration retention);
 }

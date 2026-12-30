@@ -12,10 +12,11 @@ import org.jspecify.annotations.Nullable;
  * transaction took effect. Repeating a call that did take effect is harmless.
  *
  * <p>A lease is lost once its token is no longer the key's current one. An expired lease is not
- * lost until another worker claims the key or an operator retries it. A takeover that finds a
- * replay takes every lease of its partition away. So an event that was running then stays held,
- * whatever its result: a success isn't recorded and a failure isn't counted. The key keeps the time
- * of its next attempt, and the event runs again in its place once the replay is over (ADR 0009).
+ * lost until another worker claims the key, or an operator retries it or skips its event. A
+ * takeover that finds a replay takes every lease of its partition away. So an event that was
+ * running then stays held, whatever its result: a success isn't recorded and a failure isn't
+ * counted. The key keeps the time of its next attempt, and the event runs again in its place once
+ * the replay is over (ADR 0009).
  */
 public interface LeaseStore {
 
