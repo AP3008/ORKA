@@ -26,6 +26,8 @@ The tests that need Kafka are separate:
 ./gradlew integrationTest
 ```
 
+The slow tests run only on GitHub, in the `Full suite` workflow, which is started by hand: a million random runs, Java 21, PostgreSQL 15 and 19, and mutation testing.
+
 This fixes the formatting:
 
 ```sh
