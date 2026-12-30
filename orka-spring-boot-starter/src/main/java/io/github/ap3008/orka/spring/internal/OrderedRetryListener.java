@@ -67,17 +67,20 @@ final class OrderedRetryListener<K, V>
    * containers may share them.
    *
    * <p>Also replaces the container's error handler, because any other could skip an event.
+   *
+   * @return the container's new listener
    */
   @SuppressWarnings("unchecked")
-  static <K, V> void wrap(
+  static <K, V> OrderedRetryListener<K, V> wrap(
       AbstractMessageListenerContainer<K, V> container, String method, HoldStore store) {
     var settings = container.getContainerProperties();
-    container.setupMessageListener(
+    var listener =
         new OrderedRetryListener<>(
             (AcknowledgingConsumerAwareMessageListener<K, V>)
                 Objects.requireNonNull(settings.getMessageListener()),
             store,
-            Objects.requireNonNull(container.getGroupId())));
+            Objects.requireNonNull(container.getGroupId()));
+    container.setupMessageListener(listener);
     var consumerProperties = (Properties) settings.getKafkaConsumerProperties().clone();
     consumerProperties.setProperty(ConsumerFactoryDecorator.MARKER, method);
     settings.setKafkaConsumerProperties(consumerProperties);
@@ -88,6 +91,7 @@ final class OrderedRetryListener<K, V>
               .formatted(replaced.getClass().getName(), method));
     }
     container.setCommonErrorHandler(new FallbackErrorHandler());
+    return listener;
   }
 
   @Override
@@ -103,8 +107,7 @@ final class OrderedRetryListener<K, V>
     }
     putErrorBack(parts.rawKey, record.headers());
     putErrorBack(parts.rawValue, record.headers());
-    failIfUnreadable(parts.rawValue, record.headers());
-    failIfUnreadable(parts.rawKey, record.headers());
+    failIfUnreadable(parts, record.headers());
 
     var partition = new TopicPartition(record.topic(), record.partition());
     var owner = owners.get().get(partition);
@@ -113,7 +116,7 @@ final class OrderedRetryListener<K, V>
       owners.get().put(partition, owner);
     }
     try {
-      owner.arrived(rawEvent(record, parts), () -> callHandler(record, acknowledgment, consumer));
+      owner.arrived(rawEvent(record, parts), () -> callHandler(record));
     } catch (PartitionLostException e) {
       owners.get().remove(partition);
       throw e;
@@ -136,14 +139,19 @@ final class OrderedRetryListener<K, V>
         (almostFull, heldEvents) -> {});
   }
 
-  /** Throws what the handler threw, without the exceptions that Spring wraps around it. */
-  private void callHandler(
-      ConsumerRecord<K, V> record,
-      @Nullable Acknowledgment acknowledgment,
-      @Nullable Consumer<?, ?> consumer)
-      throws Exception {
+  /** Runs the handler for a held event, on the thread of a worker. */
+  void retry(ConsumerRecord<K, V> record) throws Exception {
+    failIfUnreadable(Objects.requireNonNull(RawPartsHeader.take(record)), record.headers());
+    callHandler(record);
+  }
+
+  /**
+   * Throws what the handler threw, without the exceptions that Spring wraps around it. The handler
+   * never gets the consumer, not even among the headers, because a worker has none to give.
+   */
+  private void callHandler(ConsumerRecord<K, V> record) throws Exception {
     try {
-      delegate.onMessage(record, acknowledgment, consumer);
+      delegate.onMessage(record, null, null);
     } catch (ListenerExecutionFailedException e) {
       Exception failure = e;
       while (failure instanceof ListenerExecutionFailedException
@@ -201,6 +209,11 @@ final class OrderedRetryListener<K, V>
       var cause = error.getCause() instanceof Exception original ? original : error;
       SerializationUtils.deserializationException(headers, error.getData(), cause, error.isKey());
     }
+  }
+
+  private static void failIfUnreadable(RawPartsHeader parts, Headers headers) {
+    failIfUnreadable(parts.rawValue, headers);
+    failIfUnreadable(parts.rawKey, headers);
   }
 
   /** Fails the way Spring does for its own {@code ErrorHandlingDeserializer}. */

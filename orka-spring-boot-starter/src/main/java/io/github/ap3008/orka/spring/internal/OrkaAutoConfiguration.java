@@ -28,8 +28,15 @@ class OrkaAutoConfiguration {
   static OrderedRetryHook orkaOrderedRetryHook(
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
       ObjectProvider<RetryTopicConfiguration> retryTopics,
-      ObjectProvider<OrkaDatabase> database) {
-    return new OrderedRetryHook(registries, retryTopics, database);
+      ObjectProvider<OrkaDatabase> database,
+      ObjectProvider<WorkerLifecycle> workers) {
+    return new OrderedRetryHook(registries, retryTopics, database, workers);
+  }
+
+  @Bean
+  static WorkerLifecycle orkaInternalWorkerLifecycle(
+      ObjectProvider<KafkaListenerEndpointRegistry> registries) {
+    return new WorkerLifecycle(registries);
   }
 
   @Bean
