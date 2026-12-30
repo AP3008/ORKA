@@ -483,7 +483,12 @@ public final class RandomRun {
         long from = progress;
         var owner =
             PartitionOwner.takeOver(
-                holdStore, partition, from, position -> saveProgress(instance, position), settings);
+                holdStore,
+                partition,
+                from,
+                position -> saveProgress(instance, position),
+                settings,
+                (almostFull, heldEvents) -> {});
         deliver(instance, owner, from);
         return;
       } catch (FallbackException storeFailed) {
@@ -733,6 +738,16 @@ public final class RandomRun {
             epochHolder = instance;
             newestOwner = Math.max(newestOwner, instance);
           });
+    }
+
+    @Override
+    public Count count(GroupPartition id, long epoch, byte[] keyHash, RawEvent event) {
+      pause();
+      return call(
+          "counting the held events",
+          () -> store.holdStore().count(id, epoch, keyHash, event),
+          counted -> Change.NOTHING,
+          counted -> {});
     }
 
     @Override

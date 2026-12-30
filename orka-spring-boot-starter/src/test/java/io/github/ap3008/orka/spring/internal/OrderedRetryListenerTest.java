@@ -57,7 +57,7 @@ class OrderedRetryListenerTest {
   @BeforeEach
   void nothingIsHeld() {
     when(store.takeOver(any(), anyLong()))
-        .thenReturn(new HoldStore.Takeover(1, List.of(), Set.of()));
+        .thenReturn(new HoldStore.Takeover(1, List.of(), Set.of(), 0));
   }
 
   /** A {@code RecordInterceptor} that looks at failures can still read both. */

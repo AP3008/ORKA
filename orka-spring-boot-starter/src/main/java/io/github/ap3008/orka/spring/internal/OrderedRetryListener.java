@@ -132,7 +132,8 @@ final class OrderedRetryListener<K, V>
         new GroupPartition(group, partition.topic(), partition.partition()),
         saved == null ? first : Math.min(saved.offset(), first),
         position -> consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position))),
-        RetrySettings.DEFAULTS);
+        RetrySettings.DEFAULTS,
+        (almostFull, heldEvents) -> {});
   }
 
   /** Throws what the handler threw, without the exceptions that Spring wraps around it. */
