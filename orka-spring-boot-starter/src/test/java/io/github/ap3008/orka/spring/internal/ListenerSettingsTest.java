@@ -136,13 +136,12 @@ class ListenerSettingsTest {
 
   @Test
   void refusesAPlaceholderThatNothingSets() {
-    app.withPropertyValues("payments.workers=2")
-        .withBean(Listeners.class)
+    app.withBean(UnsetListener.class)
         .run(context ->
             assertThat(context)
                 .getFailure()
                 .hasMessageContainingAll(
-                    Listeners.class.getName() + ".configured", "maxAttempts", "payments.attempts"));
+                    UnsetListener.class.getName() + ".handle", "maxAttempts", "payments.attempts"));
   }
 
   @SuppressWarnings("unchecked")
@@ -218,6 +217,13 @@ class ListenerSettingsTest {
         maxDelay = "${setting.maxDelay:60s}",
         maxHeldPerPartition = "${setting.maxHeldPerPartition:10000}",
         workers = "${setting.workers:4}")
+    @KafkaListener(topics = "payments", groupId = "orders")
+    void handle(String event) {}
+  }
+
+  static class UnsetListener {
+
+    @OrderedRetry(maxAttempts = "${payments.attempts}")
     @KafkaListener(topics = "payments", groupId = "orders")
     void handle(String event) {}
   }

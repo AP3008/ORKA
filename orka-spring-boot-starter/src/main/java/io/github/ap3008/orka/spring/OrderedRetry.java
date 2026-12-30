@@ -21,6 +21,9 @@ import java.lang.annotation.Target;
  *
  * <p>Durations are written as in the rest of Spring Boot: {@code 500ms}, {@code 1s}, {@code 5m}. A
  * value that isn't allowed stops the application when it starts.
+ *
+ * <p>To share settings between listeners, put this on an annotation of your own, which can pass
+ * values on with Spring's {@code @AliasFor}.
  */
 @Documented
 @Target({ElementType.METHOD, ElementType.ANNOTATION_TYPE})
