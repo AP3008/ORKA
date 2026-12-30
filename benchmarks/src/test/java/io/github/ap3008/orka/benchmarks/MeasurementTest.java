@@ -1,0 +1,203 @@
+package io.github.ap3008.orka.benchmarks;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import io.github.ap3008.orka.demo.HandlerRun;
+import io.github.ap3008.orka.demo.PaymentEvent;
+import io.github.ap3008.orka.demo.Traffic;
+import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.HdrHistogram.Histogram;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** What the runner measures, without Kafka and on a clock that only the test moves. */
+class MeasurementTest {
+
+  private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
+
+  private final Measurement measurement = new Measurement(Set.of("sam"));
+  private Instant now = START;
+
+  @BeforeEach
+  void measureFromTheStart() {
+    measurement.measureFrom(START);
+  }
+
+  /**
+   * Ten events, one every 100 ms, and the consumer stalls for 1 s at the first. That holds up the
+   * generator too, so it really sends the other nine after the stall. Measured from then, they
+   * would have no delay at all.
+   */
+  @Test
+  void stallOfTheConsumerIsInTheDelayOfTheEventsScheduledDuringIt() throws Exception {
+    Schedule.send(
+        new Traffic(5, 10, Duration.ofSeconds(1), 1),
+        START,
+        () -> now,
+        this::sleep,
+        measurement,
+        (event, scheduled) -> {
+          if (scheduled.equals(START)) {
+            sleep(Duration.ofSeconds(1));
+          }
+          finish(event, scheduled, now, true);
+          return CompletableFuture.completedFuture(null);
+        });
+
+    var delay = measurement.outcome(false).healthy().delayMicros();
+    assertMillis(500, delay.p50());
+    assertMillis(1_000, delay.p99());
+    assertMillis(1_000, delay.maximum());
+    assertMillis(900, measurement.outcome(false).generatorBehindMicros().maximum());
+  }
+
+  @Test
+  void warmUpEventsAreCountedButNotInTheHistogram() throws Exception {
+    handle(event("priya", 1), START.minusNanos(1), Duration.ofMinutes(1));
+    handle(event("priya", 2), START, Duration.ofMillis(5));
+
+    var outcome = measurement.outcome(false);
+    assertEquals(new Counts(1, 1, 0, 0, 0), outcome.warmUp());
+    assertEquals(new Counts(1, 1, 0, 0, 0), outcome.healthy().counts());
+    assertEquals(1, decode(outcome.healthy()).getTotalCount());
+    assertMillis(5, outcome.healthy().delayMicros().maximum());
+  }
+
+  @Test
+  void failingAndHealthyCustomersAreMeasuredSeparately() throws Exception {
+    handle(event("priya", 1), START, Duration.ofMillis(5));
+    handle(event("sam", 1), START, Duration.ofSeconds(60));
+
+    var outcome = measurement.outcome(false);
+    assertMillis(5, outcome.healthy().delayMicros().maximum());
+    assertMillis(60_000, outcome.failing().delayMicros().maximum());
+  }
+
+  @Test
+  void delayEndsWithTheFirstRunThatSucceeds() throws Exception {
+    var event = event("sam", 1);
+    measurement.sent(event, START, START);
+    finish(event, START, START.plusMillis(10), false);
+    finish(event, START, START.plusMillis(1_000), true);
+    finish(event, START, START.plusMillis(9_000), true);
+
+    var failing = measurement.outcome(false).failing();
+    assertEquals(new Counts(1, 1, 0, 1, 1), failing.counts());
+    assertEquals(1, decode(failing).getTotalCount());
+    assertMillis(1_000, failing.delayMicros().maximum());
+  }
+
+  @Test
+  void eventsThatNeverSucceedAreUnfinished() {
+    measurement.sent(event("sam", 1), START, START);
+    measurement.sent(event("sam", 2), START, START);
+    finish(event("sam", 1), START, START.plusMillis(10), false);
+
+    var outcome = measurement.outcome(true);
+    assertEquals(2, measurement.unfinished());
+    assertEquals(new Counts(2, 0, 2, 0, 1), outcome.failing().counts());
+    assertNull(outcome.failing().delayMicros().p99());
+  }
+
+  @Test
+  void noDelayIsTooLongForTheHistogram() throws Exception {
+    handle(event("priya", 1), START, Duration.ofDays(365));
+
+    assertMillis(
+        Duration.ofDays(365).toMillis(), measurement.outcome(false).healthy().delayMicros().p50());
+  }
+
+  @Test
+  void failedSendsAreCounted() throws Exception {
+    Schedule.send(
+        new Traffic(5, 2, Duration.ofSeconds(1), 1),
+        START,
+        () -> now,
+        this::sleep,
+        measurement,
+        (event, scheduled) -> {
+          if (scheduled.equals(START)) {
+            throw new IllegalStateException("no Kafka");
+          }
+          return CompletableFuture.failedFuture(new IllegalStateException("no Kafka"));
+        });
+
+    assertEquals(2, measurement.outcome(true).failedSends());
+    assertEquals(2, measurement.unfinished());
+  }
+
+  @Test
+  void sameSeedSendsTheSameEventsAtTheSameTimes() throws Exception {
+    var first = sent(1);
+
+    assertEquals(500, first.size());
+    assertEquals(first, sent(1));
+    assertNotEquals(first, sent(2));
+  }
+
+  private List<String> sent(long seed) throws Exception {
+    var sent = new ArrayList<String>();
+    now = START;
+    Schedule.send(
+        new Traffic(100, 100, Duration.ofSeconds(5), seed),
+        START,
+        () -> now,
+        this::sleep,
+        measurement,
+        (event, scheduled) -> {
+          sent.add(scheduled + " " + event);
+          return CompletableFuture.completedFuture(null);
+        });
+    return sent;
+  }
+
+  private void sleep(Duration wait) {
+    now = wait.isNegative() ? now : now.plus(wait);
+  }
+
+  private void handle(PaymentEvent event, Instant scheduled, Duration delay) {
+    measurement.sent(event, scheduled, scheduled);
+    finish(event, scheduled, scheduled.plus(delay), true);
+  }
+
+  private void finish(PaymentEvent event, Instant scheduled, Instant finish, boolean succeeded) {
+    measurement.add(
+        new HandlerRun(
+            event.customer(),
+            event.sequenceNumber(),
+            "payments",
+            0,
+            0,
+            "test",
+            scheduled,
+            finish,
+            finish,
+            succeeded));
+  }
+
+  private static PaymentEvent event(String customer, long number) {
+    return new PaymentEvent(new UUID(0, number), customer, BigDecimal.TEN, number);
+  }
+
+  /** A report has to be able to do this, to add up several runs. */
+  private static Histogram decode(Group group) throws Exception {
+    var bytes = Base64.getDecoder().decode(group.delayMicros().histogram());
+    return Histogram.decodeFromCompressedByteBuffer(ByteBuffer.wrap(bytes), 0);
+  }
+
+  /** The histogram keeps three digits. */
+  private static void assertMillis(long expected, long actualMicros) {
+    assertEquals(expected * 1_000.0, (double) actualMicros, (double) expected);
+  }
+}

@@ -4,6 +4,7 @@ error-prone = "2.54.0"
 error-prone-plugin = "5.2.0"
 flyway = "12.11.0"
 gradle-pitest-plugin = "1.19.0"
+hdrhistogram = "2.2.2"
 jspecify = "1.0.1"
 junit5-pitest-plugin = "1.2.3"
 maven-publish = "0.37.0"
@@ -17,6 +18,7 @@ archunit = { module = "com.tngtech.archunit:archunit", version.ref = "archunit" 
 error-prone = { module = "com.google.errorprone:error_prone_core", version.ref = "error-prone" }
 flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
 flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flyway" }
+hdrhistogram = { module = "org.hdrhistogram:HdrHistogram", version.ref = "hdrhistogram" }
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

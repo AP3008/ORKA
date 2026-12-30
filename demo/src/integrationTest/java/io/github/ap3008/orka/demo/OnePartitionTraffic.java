@@ -24,12 +24,12 @@ import org.springframework.test.annotation.DirtiesContext.ClassMode;
 
 /**
  * Sends Sam's deposit, Priya's deposit and Sam's withdrawal through one partition and checks the
- * order. Both retry topic tests use it, so they differ only in the setup and the failure.
+ * order. The tests that use it differ only in the setup and the failure.
  */
 @SpringBootTest(properties = "demo.partitions=1")
 @Import(Containers.class)
 @DirtiesContext(classMode = ClassMode.AFTER_EACH_TEST_METHOD)
-abstract class RetryTopicTraffic {
+abstract class OnePartitionTraffic {
 
   static final PaymentEvent SAM_DEPOSIT = payment(1, "sam", 100, 1);
   static final PaymentEvent PRIYA_DEPOSIT = payment(2, "priya", 20, 1);
@@ -84,6 +84,11 @@ abstract class RetryTopicTraffic {
             run.customer().equals(event.customer())
                 && run.sequenceNumber() == event.sequenceNumber())
         .toList();
+  }
+
+  /** ORKA creates its tables only for an app that uses it. */
+  boolean usesOrka() {
+    return jdbc.queryForObject("select to_regnamespace('orka') is not null", Boolean.class);
   }
 
   private List<Run> history() {

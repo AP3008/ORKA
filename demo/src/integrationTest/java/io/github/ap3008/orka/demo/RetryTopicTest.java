@@ -13,7 +13,7 @@ import org.springframework.test.context.TestPropertySource;
 
 /** Shows that Spring's retry topics break G2, and that the order checker sees it. */
 @TestPropertySource(properties = "demo.setup=retry-topic")
-class RetryTopicTest extends RetryTopicTraffic {
+class RetryTopicTest extends OnePartitionTraffic {
 
   private static final Duration FAILURE = Duration.ofSeconds(5);
 
@@ -50,6 +50,7 @@ class RetryTopicTest extends RetryTopicTraffic {
     assertTrue(priya.finishTime().isBefore(depositSuccess.finishTime()));
     assertFalse(deposit.getFirst().succeeded());
     assertTrue(depositSuccess.succeeded());
+    assertFalse(usesOrka());
   }
 
   private static long millis(Instant from, Instant to) {

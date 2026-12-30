@@ -9,7 +9,7 @@ import org.springframework.test.context.TestPropertySource;
 
 /** The control for {@link RetryTopicTest}: the same traffic, the plain listener, no failures. */
 @TestPropertySource(properties = "demo.setup=plain")
-class RetryTopicPlainTest extends RetryTopicTraffic {
+class RetryTopicPlainTest extends OnePartitionTraffic {
 
   @Test
   void plainListenerWithoutFailuresKeepsG2() {

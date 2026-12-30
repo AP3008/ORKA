@@ -18,6 +18,14 @@ class TrafficTest {
     assertNotEquals(events, traffic(2).events());
   }
 
+  /** Hours of traffic would not fit in memory. */
+  @Test
+  void streamMakesEventsOnlyWhenAsked() {
+    var hours = new Traffic(50, 100_000, Duration.ofHours(5), 1);
+
+    assertEquals(traffic(1).events(), hours.stream().limit(10_000).toList());
+  }
+
   @Test
   void busiestCustomerGetsItsZipfShareInSequence() {
     var sequenceNumbers =

@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,12 @@ class SpringTradeOffTest {
   void awaitConsumer() {
     send("alex", DEPOSIT, 10);
     awaitRun("alex", DEPOSIT);
+  }
+
+  /** Otherwise these results wouldn't show what Spring does on its own. */
+  @AfterEach
+  void orkaIsNotUsed() {
+    assertFalse(jdbc.queryForObject("select to_regnamespace('orka') is not null", Boolean.class));
   }
 
   @Nested

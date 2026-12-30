@@ -36,7 +36,7 @@ public class TrafficGenerator {
     var sends = new ArrayList<CompletableFuture<?>>(events.size());
     var start = Instant.now();
     for (int i = 0; i < events.size(); i++) {
-      var scheduled = start.plusNanos(i * 1_000_000_000L / traffic.eventsPerSecond());
+      var scheduled = traffic.timeOf(i, start);
       Thread.sleep(Duration.between(Instant.now(), scheduled));
       sends.add(send(events.get(i), scheduled));
     }
