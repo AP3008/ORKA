@@ -27,8 +27,8 @@ import org.springframework.kafka.listener.ContainerProperties;
 class EventRebuilderTest {
 
   /**
-   * G1 and ADR 0001. Today's Kafka always sends a leader epoch and one of the first two types, so
-   * only this test covers the last case.
+   * G1 and ADR 0001. Only events in a message format from before Kafka 0.11 have no leader epoch,
+   * and only this test covers them.
    */
   @ParameterizedTest
   @CsvSource({"CREATE_TIME, 7", "LOG_APPEND_TIME, 0", "NO_TIMESTAMP_TYPE,"})
