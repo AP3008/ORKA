@@ -3,6 +3,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.testing.HeldEvent;
+import io.github.ap3008.orka.core.testing.TestVersions;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -13,10 +14,10 @@ import java.util.Optional;
 import javax.sql.DataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** One PostgreSQL 18 for all tests of this module. Testcontainers removes it when the JVM ends. */
+/** One PostgreSQL for all tests of this module. Testcontainers removes it when the JVM ends. */
 final class TestDatabase {
 
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
+  private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
 
   static {
     POSTGRES.start();

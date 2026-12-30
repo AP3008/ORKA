@@ -8,6 +8,7 @@ import static org.awaitility.Awaitility.await;
 
 import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.testing.TestVersions;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.store.postgres.internal.PostgresHoldStore;
 import java.lang.reflect.InvocationTargetException;
@@ -76,7 +77,7 @@ class HoldTest {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.4.0");
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
+  private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
 
   /** Also the name of the consumer group. */
   private String topic;

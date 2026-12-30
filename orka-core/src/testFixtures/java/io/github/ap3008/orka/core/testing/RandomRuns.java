@@ -75,8 +75,8 @@ public final class RandomRuns {
     }
     var time = Duration.ofNanos(System.nanoTime() - start);
     System.out.printf(
-        "RANDOM RUNS: %d with %s, first seed %d, took %.1f s: %s%n",
-        runs, gradleTest, first, time.toMillis() / 1000.0, total);
+        "RANDOM RUNS: %d with %s, first seed %d, on Java %s, took %.1f s: %s%n",
+        runs, gradleTest, first, TestVersions.java(), time.toMillis() / 1000.0, total);
     var missing = EnumSet.allOf(Happening.class);
     missing.removeAll(total.keySet());
     missing.removeAll(impossible);

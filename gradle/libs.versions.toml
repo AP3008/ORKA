@@ -3,9 +3,12 @@ archunit = "1.5.1"
 error-prone = "2.54.0"
 error-prone-plugin = "5.2.0"
 flyway = "12.11.0"
+gradle-pitest-plugin = "1.19.0"
 jspecify = "1.0.1"
+junit5-pitest-plugin = "1.2.3"
 maven-publish = "0.37.0"
 nullaway = "0.14.4"
+pitest = "1.31.1"
 spotless = "8.12.0"
 spring-boot = "4.2.1"
 
@@ -35,4 +38,5 @@ testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgr
 [plugins]
 error-prone = { id = "net.ltgt.errorprone", version.ref = "error-prone-plugin" }
 maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "maven-publish" }
+pitest = { id = "info.solidsoft.pitest", version.ref = "gradle-pitest-plugin" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
