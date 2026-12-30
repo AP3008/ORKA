@@ -7,6 +7,7 @@ import static org.awaitility.Awaitility.await;
 import io.github.ap3008.orka.core.testing.OrderChecker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
 import io.github.ap3008.orka.core.testing.OrderChecker.Report;
+import io.github.ap3008.orka.core.testing.TestVersions;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.spring.internal.RawBytesTest.Payment;
 import java.time.Duration;
@@ -87,7 +88,7 @@ class WorkerTest {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.4.0");
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
+  private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
 
   private static KafkaProducer<String, String> producer;
 
