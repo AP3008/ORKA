@@ -8,9 +8,9 @@ public final class SeededRetrySettings {
 
   private SeededRetrySettings() {}
 
-  /** See {@link RetrySettings} for the parameters. */
+  /** See {@link RetrySettings} for the parameters. The hold limit is the default one. */
   public static RetrySettings of(
       Duration initialDelay, Duration maxDelay, int maxAttempts, DoubleSupplier random) {
-    return new RetrySettings(initialDelay, maxDelay, maxAttempts, random);
+    return new RetrySettings(initialDelay, maxDelay, maxAttempts, 10_000, random);
   }
 }
