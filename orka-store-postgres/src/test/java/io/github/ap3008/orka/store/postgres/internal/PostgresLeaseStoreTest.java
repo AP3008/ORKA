@@ -179,7 +179,8 @@ class PostgresLeaseStoreTest extends LeaseStoreContract {
                 "select from orka.held_event where group_id = ? and topic = ? and partition = ?"
                     + " and record_offset = ? and state = 'DONE' and finished_at is not null"
                     + " and num_nonnulls(key_hash, record_key, record_value, record_headers,"
-                    + " record_timestamp, last_error) = 0",
+                    + " record_timestamp, record_timestamp_type, record_leader_epoch,"
+                    + " last_error) = 0",
                 partition,
                 position)) {
       try (var row = statement.executeQuery()) {

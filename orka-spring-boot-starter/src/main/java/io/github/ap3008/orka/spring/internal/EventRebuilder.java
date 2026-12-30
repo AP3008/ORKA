@@ -26,9 +26,8 @@ import org.springframework.kafka.support.KafkaHeaders;
 
 /**
  * Gives held events to the application's listener, rebuilt so that the handler can't tell a retry
- * from the first run, except by two fields of the record that aren't stored: the timestamp type is
- * always {@code CREATE_TIME}, and the leader epoch is missing. Has deserializers of its own,
- * because they aren't safe to share, so each worker needs its own instance.
+ * from the first run. Has deserializers of its own, because they aren't safe to share, so each
+ * worker needs its own instance.
  */
 final class EventRebuilder<K, V> implements AutoCloseable {
 
@@ -66,13 +65,13 @@ final class EventRebuilder<K, V> implements AutoCloseable {
             partition.partition(),
             event.position(),
             event.timestamp(),
-            TimestampType.CREATE_TIME,
+            TimestampType.forName(event.timestampType()),
             size(event.key()),
             size(event.value()),
             key,
             value,
             headers,
-            Optional.empty()));
+            Optional.ofNullable(event.leaderEpoch())));
   }
 
   /** Like Kafka, calls no deserializer for a missing key or value. */

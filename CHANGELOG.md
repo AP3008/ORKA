@@ -10,7 +10,7 @@ What changed for users in each version. ORKA uses [semantic versioning](https://
 - ORKA retries held events in the background, in order per key, and lifts the hold when none is left. The first retry comes after about 1 s, and the wait doubles up to about 60 s. After 100 failed attempts of one event, its key needs attention and is no longer retried.
 - Retries run on 4 threads per listener and instance, beside the consumer threads. So the method must be safe to run on several threads at once, for different keys, even with a `concurrency` of 1. The same goes for a deserializer that you give Spring as one instance. Deserializers given as a class or a supplier are created per thread.
 - Retries stop while the listener is stopped or paused. When the app stops, running retries get about 9 s to finish, so that the app can stop within 10 s. A method that is still running then is interrupted, and its event runs again later.
-- A retried event looks the same to the method as the first time, with two exceptions: `timestampType()` and the header `KafkaHeaders.TIMESTAMP_TYPE` always say `CREATE_TIME`, also on a topic with `message.timestamp.type=LogAppendTime`, and `leaderEpoch()` is empty.
+- A retried event looks the same to the method as the first time.
 - The method doesn't get the Kafka `Consumer` in the header `KafkaHeaders.CONSUMER`, neither on the first run nor on a retry.
 - A `RecordInterceptor` doesn't run on retries. ORKA logs a warning at startup if a listener has one.
 - If ORKA can't hold an event, for example because PostgreSQL is down or the partition already holds 10,000 events, it stops that partition and offers the event again every second. No event is lost. Other partitions on the same consumer thread may have to wait too.

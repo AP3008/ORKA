@@ -8,12 +8,17 @@ import org.jspecify.annotations.Nullable;
  * Two events are equal only if they share the same arrays.
  *
  * @param timestamp milliseconds since the epoch, as Kafka reports it
+ * @param timestampType Kafka's own name for what set the timestamp, for example {@code
+ *     LogAppendTime}; stored unchecked, because an event that can't be stored stops its partition
+ * @param leaderEpoch null if Kafka didn't report one
  * @param headers in their original order; names may repeat
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record RawEvent(
     long position,
     long timestamp,
+    String timestampType,
+    @Nullable Integer leaderEpoch,
     byte @Nullable [] key,
     byte @Nullable [] value,
     List<Header> headers) {

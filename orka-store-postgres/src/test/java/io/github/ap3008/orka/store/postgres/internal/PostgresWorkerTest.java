@@ -185,7 +185,7 @@ class PostgresWorkerTest {
   }
 
   private static RawEvent event(long position) {
-    return new RawEvent(position, 0, SAM, SAM, List.of());
+    return new RawEvent(position, 0, "CreateTime", null, SAM, SAM, List.of());
   }
 
   /** Refuses a second connection at once, where a real pool would wait. */

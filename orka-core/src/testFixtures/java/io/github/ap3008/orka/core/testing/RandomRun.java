@@ -667,7 +667,7 @@ public final class RandomRun {
 
   private RawEvent event(long position) {
     byte[] key = log.get((int) position).key().getBytes(StandardCharsets.UTF_8);
-    return new RawEvent(position, 0, key, null, List.of());
+    return new RawEvent(position, 0, "CreateTime", null, key, null, List.of());
   }
 
   private void work() {

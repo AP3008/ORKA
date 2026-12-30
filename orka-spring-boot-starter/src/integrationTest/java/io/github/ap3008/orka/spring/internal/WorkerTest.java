@@ -40,7 +40,6 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -198,10 +197,7 @@ class WorkerTest {
     }
   }
 
-  /**
-   * Every field and header is compared, except the two fields that ORKA doesn't store. Those are
-   * pinned to what a retry shows instead.
-   */
+  /** ADR 0001. Every field and header is compared. */
   @ParameterizedTest
   @CsvSource({
     "RECORD, false, CreateTime",
@@ -252,20 +248,16 @@ class WorkerTest {
             .contains(KafkaHeaders.DELIVERY_ATTEMPT);
         assertThat(retry.record())
             .usingRecursiveComparison()
-            .ignoringFields("headers", "timestampType", "leaderEpoch")
+            .ignoringFields("headers")
             .isEqualTo(first.record());
         assertThat(retry.headers()).isEqualTo(first.headers());
         assertThat(retry.springsHeaders())
             .usingRecursiveComparison()
-            .ignoringFields(KafkaHeaders.TIMESTAMP_TYPE)
             .isEqualTo(first.springsHeaders());
 
         assertThat(first.record().timestampType().toString()).isEqualTo(timestampType);
-        assertThat(retry.record().timestampType()).isEqualTo(TimestampType.CREATE_TIME);
-        assertThat(retry.springsHeaders())
-            .containsEntry(KafkaHeaders.TIMESTAMP_TYPE, "CREATE_TIME");
+        assertThat(first.springsHeaders()).containsKey(KafkaHeaders.TIMESTAMP_TYPE);
         assertThat(first.record().leaderEpoch()).isPresent();
-        assertThat(retry.record().leaderEpoch()).isEmpty();
       }
       assertThat(seen(app).getFirst().record().value()).isEqualTo(new Payment(1));
     }

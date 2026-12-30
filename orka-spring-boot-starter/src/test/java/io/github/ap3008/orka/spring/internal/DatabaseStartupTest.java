@@ -200,6 +200,25 @@ class DatabaseStartupTest {
         .containsExactly("orka.held_event", "orka.held_key", "orka.partition_claim");
   }
 
+  /** G1. Without this check the app would start, and no event could be held. */
+  @ParameterizedTest
+  @ValueSource(strings = {"record_timestamp_type", "record_leader_epoch"})
+  void withoutMigrateItRefusesTablesThatLackAColumn(String column) {
+    var settings = app.withPropertyValues(database.settings()).withBean(OrderedListener.class);
+    settings.run(context -> assertThat(context).hasNotFailed());
+    database.execute("alter table orka.held_event drop column " + column);
+
+    settings
+        .withPropertyValues("orka.migrate=false")
+        .run(context ->
+            assertRefused(
+                context,
+                "tables are older",
+                "orka.migrate=false",
+                "drop the schema 'orka'",
+                "io/github/ap3008/orka/store/postgres/migration"));
+  }
+
   /** ADR 0011. Someone may be changing the tables by hand while the app starts. */
   @Test
   @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)

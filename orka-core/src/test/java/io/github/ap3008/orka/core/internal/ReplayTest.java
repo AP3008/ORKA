@@ -465,7 +465,8 @@ class ReplayTest {
   }
 
   private RawEvent event(long position) {
-    return new RawEvent(position, 0, topic.get(position).getBytes(UTF_8), null, List.of());
+    return new RawEvent(
+        position, 0, "CreateTime", null, topic.get(position).getBytes(UTF_8), null, List.of());
   }
 
   private void saveProgress(long position) {
