@@ -25,7 +25,7 @@ public final class Benchmark {
       throw new IllegalArgumentException(USAGE);
     }
     var size = words.get(0);
-    var setup = Setup.valueOf(words.get(1));
+    var setup = Setup.of(words.get(1));
     var changes = new HashMap<String, String>();
     for (var word : words.subList(2, words.size())) {
       var parts = word.split("=", 2);
@@ -90,7 +90,7 @@ public final class Benchmark {
       changes.putAll(MaximumSearch.SETTINGS);
     }
     changes.putAll(callerChanges);
-    if (search || !setup.fails) {
+    if (search || setup == Setup.A) {
       changes.put("failureSeconds", "0");
     }
     return Settings.of(size).with(changes);

@@ -79,6 +79,9 @@ final class MaximumSearch {
     var failing = outcome.failing().delayMicros().p99();
     return !outcome.gaveUp()
         && outcome.failedSends() == 0
+        && outcome.warmUp().dropped() == 0
+        && outcome.healthy().counts().dropped() == 0
+        && outcome.failing().counts().dropped() == 0
         && healthy != null
         && healthy <= LONGEST_P99_MICROS
         && (failing == null || failing <= LONGEST_P99_MICROS);
