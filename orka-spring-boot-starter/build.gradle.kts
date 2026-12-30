@@ -5,6 +5,7 @@ dependencies {
     compileOnly(libs.spring.boot.starter.jdbc)
     compileOnly(libs.spring.boot.starter.kafka)
 
+    testImplementation(testFixtures(project(":orka-core")))
     testImplementation(libs.kotlin.stdlib)
     testImplementation(libs.reactor.core)
     testImplementation(libs.spring.boot.starter.flyway)
@@ -14,6 +15,7 @@ dependencies {
     testImplementation(libs.testcontainers.postgresql)
     testRuntimeOnly(libs.postgresql)
 
+    "integrationTestImplementation"(testFixtures(project(":orka-core")))
     "integrationTestImplementation"(libs.kafka.clients)
     "integrationTestImplementation"(libs.spring.boot.starter.jackson)
     "integrationTestImplementation"(libs.testcontainers.kafka)

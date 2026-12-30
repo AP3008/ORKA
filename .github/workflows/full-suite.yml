@@ -1,0 +1,139 @@
+name: Full suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First seed of the random runs. Random if empty.
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  random-runs:
+    name: ${{ matrix.runs }} random runs (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: orka-core
+            test: RandomRunsTest
+            runs: 1000000
+          - module: orka-store-postgres
+            test: PostgresRandomRunsTest
+            runs: 5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Choose the first seed
+        shell: bash
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          seed="${SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
+          if [[ ! "$seed" =~ ^(0|-?[1-9][0-9]{0,17})$ ]]; then
+            echo "::error::The seed must be a whole number of at most 18 digits, without leading zeros."
+            exit 1
+          fi
+          echo "FIRST_SEED=$seed" >> "$GITHUB_ENV"
+          echo "First seed: $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run them, and check that they all ran
+        shell: bash
+        env:
+          MODULE: ${{ matrix.module }}
+          TEST: ${{ matrix.test }}
+          RUNS: ${{ matrix.runs }}
+        run: |
+          ./gradlew ":$MODULE:test" --tests "*.$TEST" \
+            -Dorka.random.seed="$FIRST_SEED" -Dorka.random.runs="$RUNS" | tee full-suite.log
+          grep "^RANDOM RUNS: $RUNS with .* first seed $FIRST_SEED," full-suite.log | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: random-runs-${{ matrix.module }}-reports
+          path: "**/build/reports/"
+
+  tests:
+    name: All tests (Java ${{ matrix.java }}, PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - java: 21
+            postgres: 18
+          - java: 25
+            postgres: 15
+          - java: 25
+            postgres: 19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            25
+          cache: gradle
+      - name: Run them, and check which versions they ran on
+        shell: bash
+        env:
+          TEST_JAVA: ${{ matrix.java }}
+          TEST_POSTGRES: ${{ matrix.postgres }}
+        run: |
+          ./gradlew test integrationTest \
+            -Dorka.test.java="$TEST_JAVA" -Dorka.test.postgres="$TEST_POSTGRES" | tee full-suite.log
+          grep "^TESTED ON: " full-suite.log | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep "^TESTED ON: " full-suite.log | grep -v "PostgreSQL $TEST_POSTGRES\..*, Java $TEST_JAVA\."; then
+            echo "::error::Some tests ran on other versions."
+            exit 1
+          fi
+          for results in */build/test-results/*/; do
+            tests="$(cat "$results"*.xml | grep -c '<testcase ')"
+            echo "- $results: $tests tests" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-java-${{ matrix.java }}-postgres-${{ matrix.postgres }}-reports
+          path: "**/build/reports/"
+
+  mutation:
+    name: Mutation testing (orka-core)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Run PIT
+        shell: bash
+        run: |
+          ./gradlew :orka-core:pitest | tee full-suite.log
+      - name: Show the result
+        if: always()
+        shell: bash
+        run: |
+          grep '^>> ' full-suite.log | tail -n 5 | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pit-report
+          path: orka-core/build/reports/pitest/

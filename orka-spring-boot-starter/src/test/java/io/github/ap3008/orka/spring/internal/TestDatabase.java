@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.spring.internal;
 
+import io.github.ap3008.orka.core.testing.TestVersions;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -7,12 +8,12 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * An empty database in the one PostgreSQL 18 that all tests of this module share. Testcontainers
+ * An empty database in the one PostgreSQL that all tests of this module share. Testcontainers
  * removes it when the JVM ends.
  */
 record TestDatabase(String url) {
 
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
+  private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
   private static final AtomicInteger CREATED = new AtomicInteger();
 
   static {

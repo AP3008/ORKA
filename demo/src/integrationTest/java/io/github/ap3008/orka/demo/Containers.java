@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.demo;
 
+import io.github.ap3008.orka.core.testing.TestVersions;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
@@ -19,6 +20,6 @@ class Containers {
   @Bean
   @ServiceConnection
   PostgreSQLContainer postgres() {
-    return new PostgreSQLContainer("postgres:18");
+    return TestVersions.postgres();
   }
 }
