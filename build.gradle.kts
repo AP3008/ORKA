@@ -49,8 +49,14 @@ subprojects {
         useJUnitPlatform()
         testLogging.exceptionFormat = TestExceptionFormat.FULL
         systemProperties(providers.systemPropertiesPrefixedBy("orka.random.").get())
+        systemProperties(providers.systemPropertiesPrefixedBy("orka.test.").get())
+        providers.systemProperty("orka.test.java").orNull?.let { java ->
+            javaLauncher = project.the<JavaToolchainService>().launcherFor {
+                languageVersion = JavaLanguageVersion.of(java)
+            }
+        }
         addTestOutputListener { _, event ->
-            if (event.message.startsWith("RANDOM RUNS:")) {
+            if (event.message.startsWith("RANDOM RUNS:") || event.message.startsWith("TESTED ON:")) {
                 logger.lifecycle(event.message.trimEnd())
             }
         }

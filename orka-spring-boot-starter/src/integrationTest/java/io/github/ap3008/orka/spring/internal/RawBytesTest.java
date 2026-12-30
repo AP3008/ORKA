@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.ap3008.orka.core.testing.TestVersions;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import java.time.Duration;
 import java.util.List;
@@ -48,7 +49,7 @@ class RawBytesTest {
 
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.4.0");
-  private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18");
+  private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
   private static final Header TYPE = header("__TypeId__", Payment.class.getName());
   private static final Header TRACE = header("trace", "abc");
 
