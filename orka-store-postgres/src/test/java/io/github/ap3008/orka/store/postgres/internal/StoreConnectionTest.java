@@ -74,6 +74,25 @@ class StoreConnectionTest {
     assertReturnedAsItWas(autoCommit);
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3000, 9000})
+  void boundsSilentReadsOnlyWhileBorrowingTheConnection(int original) throws SQLException {
+    connection.setNetworkTimeout(Runnable::run, original);
+    pool.beforeCommit =
+        () -> {
+          try {
+            assertEquals(original == 3000 ? 3000 : 6000, connection.getNetworkTimeout());
+          } catch (SQLException e) {
+            throw new AssertionError(e);
+          }
+        };
+    hold("");
+    assertEquals(original, connection.getNetworkTimeout());
+    epoch--;
+    assertThrows(PartitionLostException.class, () -> hold(""));
+    assertEquals(original, connection.getNetworkTimeout());
+  }
+
   @Test
   void rowLockHeldByAnotherSessionFailsTheStoreAfter5Seconds() throws SQLException {
     try (var other = database.getConnection();

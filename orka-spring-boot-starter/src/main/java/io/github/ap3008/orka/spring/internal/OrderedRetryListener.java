@@ -47,6 +47,7 @@ final class OrderedRetryListener<K, V>
   private static final LogAccessor LOG =
       new LogAccessor(LogFactory.getLog(OrderedRetryListener.class));
 
+  private final FallbackErrorHandler fallback = new FallbackErrorHandler();
   private final HoldStore store;
   private final String group;
   private final RetrySettings retries;
@@ -97,7 +98,7 @@ final class OrderedRetryListener<K, V>
           "ORKA replaces the error handler %s for @OrderedRetry on %s, because it could skip an event."
               .formatted(replaced.getClass().getName(), method));
     }
-    container.setCommonErrorHandler(new FallbackErrorHandler());
+    container.setCommonErrorHandler(listener.fallback);
     return listener;
   }
 
@@ -121,6 +122,7 @@ final class OrderedRetryListener<K, V>
     }
     try {
       owner.arrived(rawEvent(record, parts), () -> callHandler(record, parts));
+      fallback.finished(partition);
     } catch (PartitionLostException e) {
       owners.get().remove(partition);
       throw e;
@@ -228,6 +230,7 @@ final class OrderedRetryListener<K, V>
     super.onPartitionsRevoked(partitions);
     if (partitions != null) {
       owners.get().keySet().removeAll(partitions);
+      fallback.clearThreadStateFor(partitions);
     }
   }
 
@@ -239,6 +242,7 @@ final class OrderedRetryListener<K, V>
   public void onPartitionsAssigned(
       Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
     owners.get().keySet().removeAll(assignments.keySet());
+    fallback.clearThreadStateFor(assignments.keySet());
     super.onPartitionsAssigned(assignments, callback);
   }
 }

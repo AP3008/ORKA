@@ -715,9 +715,9 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
 
   /**
    * Runs one transaction and hands the connection back as it was. The isolation level and the
-   * timeouts are set for this transaction only, so the pool's next user never sees them. The
-   * timeouts are the server's: one also ends a wait for a row lock, the other rolls back when this
-   * instance stops halfway, which would otherwise keep the partition or the key locked.
+   * timeouts are set for this transaction only, so the pool's next user never sees them. The server
+   * normally answers first, even on a lock timeout. A silent server can't enforce its own limits,
+   * so the driver gives up a second later.
    */
   private <T> T inTransaction(Work<T> work) {
     Connection connection;
@@ -726,7 +726,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     } catch (SQLException e) {
       throw new IllegalStateException("Could not connect to PostgreSQL", e);
     }
-    try (connection) {
+    try (connection;
+        var ignored = limitSilentReads(connection)) {
       boolean autoCommit = connection.getAutoCommit();
       connection.setAutoCommit(false);
       T result;
@@ -747,6 +748,20 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     } catch (SQLException e) {
       throw withoutRowContents(e);
     }
+  }
+
+  private interface RestoreTimeout extends AutoCloseable {
+    @Override
+    void close() throws SQLException;
+  }
+
+  private static RestoreTimeout limitSilentReads(Connection connection) throws SQLException {
+    int original = connection.getNetworkTimeout();
+    if (original > 0 && original <= 6000) {
+      return () -> {};
+    }
+    connection.setNetworkTimeout(Runnable::run, 6000);
+    return () -> connection.setNetworkTimeout(Runnable::run, original);
   }
 
   /** Auto-commit is only restored after a rollback that worked, because restoring it commits. */

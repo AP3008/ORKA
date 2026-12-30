@@ -1,9 +1,19 @@
 package io.github.ap3008.orka.spring.internal;
 
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.NestedRuntimeException;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.util.backoff.FixedBackOff;
 
 /**
@@ -20,19 +30,59 @@ final class FallbackErrorHandler extends DefaultErrorHandler {
 
   private static final long INTERVAL_MILLIS = 1000;
 
+  private final ThreadLocal<Set<TopicPartition>> stopped = ThreadLocal.withInitial(HashSet::new);
+
   FallbackErrorHandler() {
     super(new FixedBackOff(INTERVAL_MILLIS, FixedBackOff.UNLIMITED_ATTEMPTS));
     setClassifications(Map.of(), true);
     setResetStateOnExceptionChange(false);
     setRetryListeners((record, thrown, attempt) -> {
       var failure = Objects.requireNonNull(thrown);
-      if (attempt == 1) {
+      if (stopped.get().add(new TopicPartition(record.topic(), record.partition()))) {
         logger.warn(() ->
-            "ORKA could not finish the event at position %d of %s-%d, because of a %s. It offers the event again every second. Until then, later events of its partition wait, and those of other partitions on this consumer thread may have to wait too. The whole exception is logged at DEBUG, because it may contain customer data."
+            "ORKA could not finish the event at position %d of %s-%d, because of a %s. It waits one second before trying again. Until then, later events of its partition wait, and those of other partitions on this consumer thread may have to wait too. The whole exception is logged at DEBUG, because it may contain customer data."
                 .formatted(record.offset(), record.topic(), record.partition(), rootOf(failure)));
       }
-      logger.debug(failure, "Attempt " + attempt + " failed");
     });
+  }
+
+  /**
+   * Spring logs its internal retry exception at INFO on every offer. Keep the failed delivery
+   * signal so the container cannot commit past it, but log it only at DEBUG.
+   */
+  @Override
+  public void handleRemaining(
+      Exception failure,
+      List<ConsumerRecord<?, ?>> records,
+      Consumer<?, ?> consumer,
+      MessageListenerContainer container) {
+    try {
+      super.handleRemaining(failure, records, consumer, container);
+    } catch (NestedRuntimeException retry) {
+      if (!Objects.equals(retry.getCause(), failure)) {
+        throw retry;
+      }
+      throw new KafkaException("ORKA will retry the event", KafkaException.Level.DEBUG, failure);
+    }
+  }
+
+  void finished(TopicPartition partition) {
+    if (stopped.get().remove(partition)) {
+      logger.info(() -> "ORKA fallback ended for " + partition);
+    }
+  }
+
+  @Override
+  public void clearThreadStateFor(Collection<TopicPartition> partitions) {
+    partitions.forEach(this::finished);
+    super.clearThreadStateFor(partitions);
+  }
+
+  @Override
+  public void clearThreadState() {
+    clearThreadStateFor(Set.copyOf(stopped.get()));
+    stopped.remove();
+    super.clearThreadState();
   }
 
   private static String rootOf(Exception failure) {
