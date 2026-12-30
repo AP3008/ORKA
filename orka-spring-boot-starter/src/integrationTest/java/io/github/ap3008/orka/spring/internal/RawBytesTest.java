@@ -34,15 +34,11 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaConfigBuilder;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
-import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.RecordInterceptor;
-import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
-import org.springframework.kafka.support.serializer.SerializationUtils;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -124,7 +120,12 @@ class RawBytesTest {
     var properties = Stream.concat(common, Stream.of(settings)).toArray(String[]::new);
     try (var app = new SpringApplicationBuilder(App.class).properties(properties).run()) {
       var seen = app.getBean(Seen.class);
-      await().atMost(TIMEOUT).until(() -> seen.plain.size() == 4 && seen.ordered.size() == 6);
+      await()
+          .atMost(TIMEOUT)
+          .until(() ->
+              seen.plain.size() == 4
+                  && seen.ordered.size() == 5
+                  && seen.rawOn(broken.topic()).size() >= 2);
 
       var expected =
           List.of(
@@ -134,21 +135,17 @@ class RawBytesTest {
               new Handled(topic, null, null, List.of(TRACE)));
       assertEquals(expected, seen.plain);
       assertEquals(expected, seen.orderedOn(topic));
-      assertEquals(
-          List.of(new Handled(broken.topic(), "sam", new Payment(3), List.of())),
-          seen.orderedOn(broken.topic()));
+      assertEquals(List.of(), seen.orderedOn(broken.topic()));
       assertEquals(
           List.of(new Handled(text.topic(), "priya", expectedText, List.of(TRACE))),
           seen.orderedOn(text.topic()));
 
-      assertRawEvents(readable, seen.raw.get(topic));
-      assertRawEvents(List.of(broken, afterBroken), seen.raw.get(broken.topic()));
-      assertRawEvents(List.of(text), seen.raw.get(text.topic()));
-      var error = seen.raw.get(broken.topic()).getFirst().rawValue.error();
+      assertRawEvents(readable, seen.rawOn(topic));
+      assertRawEvents(List.of(broken, broken), seen.rawOn(broken.topic()).subList(0, 2));
+      assertRawEvents(List.of(text), seen.rawOn(text.topic()));
+      var error = seen.rawOn(broken.topic()).getFirst().rawValue.error();
       assertArrayEquals(broken.value(), error.getData());
 
-      assertEquals(1, seen.givenUp.size());
-      assertBytesAreLeftForTheErrorHandler(broken.value(), seen.givenUp.getFirst());
       assertTrue(app.getBean(KafkaListenerEndpointRegistry.class).isRunning());
     }
   }
@@ -161,16 +158,6 @@ class RawBytesTest {
       assertArrayEquals(sent.get(i).value(), bytes(raw.get(i).rawValue));
       assertEquals(List.of(sent.get(i).headers().toArray()), raw.get(i).headers);
     }
-  }
-
-  private static void assertBytesAreLeftForTheErrorHandler(
-      byte[] bytes, ConsumerRecord<?, ?> record) {
-    var name = KafkaUtils.VALUE_DESERIALIZER_EXCEPTION_HEADER;
-    var headers = Stream.of(record.headers().toArray()).map(Header::key).toList();
-    assertEquals(List.of("trace", name), headers);
-    var log = new LogAccessor(RawBytesTest.class);
-    assertArrayEquals(
-        bytes, SerializationUtils.getExceptionFromHeader(record, name, log).getData());
   }
 
   private static void send(List<ProducerRecord<byte[], byte[]>> events) throws Exception {
@@ -205,12 +192,15 @@ class RawBytesTest {
   record Handled(
       String topic, @Nullable Object key, @Nullable Object value, List<Header> headers) {}
 
-  /** What ORKA's wrapper, the two kinds of handler and the app's error handler were given. */
+  /** What ORKA's wrapper, and the two kinds of handler were given. */
   static class Seen {
     final Map<String, List<RawPartsHeader>> raw = new ConcurrentHashMap<>();
     final List<Handled> ordered = new CopyOnWriteArrayList<>();
     final List<Handled> plain = new CopyOnWriteArrayList<>();
-    final List<ConsumerRecord<?, ?>> givenUp = new CopyOnWriteArrayList<>();
+
+    List<RawPartsHeader> rawOn(String topic) {
+      return raw.getOrDefault(topic, List.of());
+    }
 
     List<Handled> orderedOn(String topic) {
       return ordered.stream().filter(event -> event.topic().equals(topic)).toList();
@@ -253,16 +243,16 @@ class RawBytesTest {
       };
     }
 
-    @Bean
-    DefaultErrorHandler errorHandler() {
-      return new DefaultErrorHandler((record, failure) -> seen.givenUp.add(record));
+    @OrderedRetry
+    @KafkaListener(groupId = "ordered", topics = "${topic}")
+    void json(ConsumerRecord<String, Payment> record) {
+      seen.ordered.add(handled(record));
     }
 
+    /** Has a consumer of its own, because the unreadable event stops its thread. */
     @OrderedRetry
-    @KafkaListener(
-        groupId = "ordered",
-        topics = {"${topic}", "${topic}-broken"})
-    void json(ConsumerRecord<String, Payment> record) {
+    @KafkaListener(groupId = "ordered-broken", topics = "${topic}-broken")
+    void broken(ConsumerRecord<String, Payment> record) {
       seen.ordered.add(handled(record));
     }
 

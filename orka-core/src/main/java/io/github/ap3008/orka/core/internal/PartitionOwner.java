@@ -31,6 +31,18 @@ public final class PartitionOwner {
     void handle() throws Exception;
   }
 
+  /** Learns that a partition is running out of room. */
+  @FunctionalInterface
+  public interface LimitListener {
+
+    /**
+     * The partition holds at least 80% of the events it may hold. Called once by each owner, and
+     * again only after the owner has counted less than 80%. Runs on the thread that consumes the
+     * partition and must not throw.
+     */
+    void almostFull(GroupPartition partition, int heldEvents);
+  }
+
   /**
    * What a handler threw.
    *
@@ -55,6 +67,11 @@ public final class PartitionOwner {
   private final GroupPartition partition;
   private final LongConsumer saveProgress;
   private final RetrySettings settings;
+  private final LimitListener limitListener;
+
+  /** 80% of the limit, rounded up. */
+  private final int almostFullAt;
+
   private final long epoch;
   private final Set<Long> storedPositions;
 
@@ -64,19 +81,31 @@ public final class PartitionOwner {
    */
   private final Set<ByteBuffer> heldKeys = new HashSet<>();
 
+  /**
+   * How many events the partition holds, as far as this owner knows. Workers only lower the real
+   * number, so it is counted again before anything depends on it.
+   */
+  private int heldEvents;
+
+  private boolean reportedAlmostFull;
+
   private PartitionOwner(
       HoldStore store,
       GroupPartition partition,
       LongConsumer saveProgress,
       RetrySettings settings,
+      LimitListener limitListener,
       HoldStore.Takeover takeover) {
     this.store = store;
     this.partition = partition;
     this.saveProgress = saveProgress;
     this.settings = settings;
+    this.limitListener = limitListener;
+    this.almostFullAt = (int) Math.ceilDiv(settings.maxHeldPerPartition() * 4L, 5);
     this.epoch = takeover.epoch();
     this.storedPositions = Set.copyOf(takeover.storedPositions());
     takeover.heldKeys().forEach(key -> heldKeys.add(ByteBuffer.wrap(key)));
+    updateHeldEvents(takeover.heldEvents());
   }
 
   /**
@@ -93,11 +122,12 @@ public final class PartitionOwner {
       GroupPartition partition,
       long savedProgress,
       LongConsumer saveProgress,
-      RetrySettings settings) {
+      RetrySettings settings,
+      LimitListener limitListener) {
     var takeover =
         orFallback(
             () -> store.takeOver(partition, savedProgress), "Could not take over " + partition);
-    return new PartitionOwner(store, partition, saveProgress, settings, takeover);
+    return new PartitionOwner(store, partition, saveProgress, settings, limitListener, takeover);
   }
 
   /**
@@ -105,7 +135,8 @@ public final class PartitionOwner {
    * may be offered. Anything the handler throws holds the event, except {@link OutOfMemoryError},
    * which is passed on. So is any {@link Error} from the store or from saving progress.
    *
-   * @throws FallbackException if progress or the store fails; offer the same event again
+   * @throws FallbackException if progress or the store fails, or the event must be held and the
+   *     partition is at its limit; offer the same event again
    * @throws PartitionLostException if another owner has taken over; this call stored nothing
    */
   public void arrived(RawEvent event, Handler handler) {
@@ -115,13 +146,22 @@ public final class PartitionOwner {
     byte[] keyHash = keyHash(event);
     var heldKey = ByteBuffer.wrap(keyHash);
     if (heldKeys.contains(heldKey)) {
+      boolean needsRoom = countIfAlmostFull(keyHash, event);
+      if (needsRoom) {
+        refuseIfFull(event);
+      }
       if (afterSavingProgress(event, () -> store.append(partition, epoch, keyHash, event))) {
+        if (needsRoom) {
+          updateHeldEvents(heldEvents + 1);
+        }
         return;
       }
       heldKeys.remove(heldKey);
     }
     var failure = failureOf(handler);
     if (failure != null) {
+      countIfAlmostFull(keyHash, event);
+      refuseIfFull(event);
       var firstRetry = failure.delay(settings, 1);
       afterSavingProgress(
           event,
@@ -130,6 +170,50 @@ public final class PartitionOwner {
             store.hold(partition, epoch, keyHash, event, failure.error(), firstRetry);
             return true;
           });
+      updateHeldEvents(heldEvents + 1);
+    }
+  }
+
+  /**
+   * Counts in the store if one more event would make the partition almost full. As long as that is
+   * so, it counts before every event to be held, so that a refusal and a report are never based on
+   * an old number.
+   *
+   * @return false if appending the event is sure to add nothing, because its key is no longer on
+   *     hold, or because it was stored by a call whose answer was lost
+   */
+  private boolean countIfAlmostFull(byte[] keyHash, RawEvent event) {
+    if (heldEvents + 1 < almostFullAt) {
+      return true;
+    }
+    var count =
+        orFallback(
+            () -> store.count(partition, epoch, keyHash, event),
+            "Could not count the held events of " + partition);
+    updateHeldEvents(count.heldEvents());
+    return count.wouldAppend();
+  }
+
+  private void refuseIfFull(RawEvent event) {
+    if (heldEvents >= settings.maxHeldPerPartition()) {
+      throw new FallbackException(
+          "Could not hold the event at position "
+              + event.position()
+              + " of "
+              + partition
+              + ", which holds "
+              + heldEvents
+              + " events and may hold "
+              + settings.maxHeldPerPartition());
+    }
+  }
+
+  private void updateHeldEvents(int held) {
+    heldEvents = held;
+    boolean report = held >= almostFullAt && !reportedAlmostFull;
+    reportedAlmostFull = held >= almostFullAt;
+    if (report) {
+      limitListener.almostFull(partition, held);
     }
   }
 

@@ -6,20 +6,23 @@ import java.util.function.DoubleSupplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * When a failed event is retried, and when ORKA stops retrying it. Immutable, so listeners and
- * threads can share it.
+ * When a failed event is retried, when ORKA stops retrying it, and how many events a partition may
+ * hold. Immutable, so listeners and threads can share it.
  */
 public final class RetrySettings {
 
-  /** 1 s, doubling up to 60 s, and 100 attempts: about 94 minutes. */
+  /**
+   * 1 s, doubling up to 60 s, and 100 attempts: about 94 minutes. 10,000 held events per partition.
+   */
   public static final RetrySettings DEFAULTS =
-      new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100);
+      new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100, 10_000);
 
   private static final double RANDOM_PART = 0.2;
 
   private final Duration initialDelay;
   private final Duration maxDelay;
   private final int maxAttempts;
+  private final int maxHeldPerPartition;
   private final DoubleSupplier random;
 
   /**
@@ -27,10 +30,17 @@ public final class RetrySettings {
    * @param maxDelay the longest wait before the random part is added, at least {@code initialDelay}
    * @param maxAttempts how many failures of one event are recorded before its key needs attention,
    *     counting its first run; 1 or more
+   * @param maxHeldPerPartition how many events one partition may hold (ADR 0010); 1 or more
    * @throws IllegalArgumentException if a value is not allowed
    */
-  public RetrySettings(Duration initialDelay, Duration maxDelay, int maxAttempts) {
-    this(initialDelay, maxDelay, maxAttempts, () -> ThreadLocalRandom.current().nextDouble(-1, 1));
+  public RetrySettings(
+      Duration initialDelay, Duration maxDelay, int maxAttempts, int maxHeldPerPartition) {
+    this(
+        initialDelay,
+        maxDelay,
+        maxAttempts,
+        maxHeldPerPartition,
+        () -> ThreadLocalRandom.current().nextDouble(-1, 1));
   }
 
   /**
@@ -38,7 +48,12 @@ public final class RetrySettings {
    *
    * @param random from -1, for 20% less, to 1, for 20% more
    */
-  RetrySettings(Duration initialDelay, Duration maxDelay, int maxAttempts, DoubleSupplier random) {
+  RetrySettings(
+      Duration initialDelay,
+      Duration maxDelay,
+      int maxAttempts,
+      int maxHeldPerPartition,
+      DoubleSupplier random) {
     if (initialDelay.isNegative() || initialDelay.isZero()) {
       throw new IllegalArgumentException("initialDelay must be above 0, but is " + initialDelay);
     }
@@ -49,10 +64,19 @@ public final class RetrySettings {
     if (maxAttempts < 1) {
       throw new IllegalArgumentException("maxAttempts must be 1 or more, but is " + maxAttempts);
     }
+    if (maxHeldPerPartition < 1) {
+      throw new IllegalArgumentException(
+          "maxHeldPerPartition must be 1 or more, but is " + maxHeldPerPartition);
+    }
     this.initialDelay = initialDelay;
     this.maxDelay = maxDelay;
     this.maxAttempts = maxAttempts;
+    this.maxHeldPerPartition = maxHeldPerPartition;
     this.random = random;
+  }
+
+  int maxHeldPerPartition() {
+    return maxHeldPerPartition;
   }
 
   /**

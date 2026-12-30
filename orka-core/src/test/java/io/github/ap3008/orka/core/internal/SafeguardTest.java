@@ -56,7 +56,8 @@ class SafeguardTest {
           public Takeover takeOver(GroupPartition partition, long savedProgress) {
             assertEquals(progress, savedProgress);
             var takeover = super.takeOver(partition, savedProgress);
-            return new Takeover(takeover.epoch(), takeover.heldKeys(), Set.of());
+            return new Takeover(
+                takeover.epoch(), takeover.heldKeys(), Set.of(), takeover.heldEvents());
           }
         };
 
@@ -67,7 +68,8 @@ class SafeguardTest {
   void g5HoldWhoseAnswerWasLostKeepsTheOrder() {
     var store = new InterceptedStore(memory);
     var owner =
-        PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress, RetrySettings.DEFAULTS);
+        PartitionOwner.takeOver(
+            store, PARTITION, 0, this::saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
     store.after = SafeguardTest::loseTheAnswer;
     assertThrows(FallbackException.class, () -> deliver(owner, 1));
 
@@ -87,7 +89,9 @@ class SafeguardTest {
    * delivers from the saved progress to a new owner.
    */
   private Report crashAfterStoring(InterceptedStore store, LongConsumer saveProgress) {
-    var owner = PartitionOwner.takeOver(store, PARTITION, 0, saveProgress, RetrySettings.DEFAULTS);
+    var owner =
+        PartitionOwner.takeOver(
+            store, PARTITION, 0, saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
     store.after = SafeguardTest::crash;
     assertThrows(Crash.class, () -> deliver(owner, 2));
 
@@ -96,7 +100,12 @@ class SafeguardTest {
     store.after = () -> {};
     deliver(
         PartitionOwner.takeOver(
-            store, PARTITION, progress, this::saveProgress, RetrySettings.DEFAULTS),
+            store,
+            PARTITION,
+            progress,
+            this::saveProgress,
+            RetrySettings.DEFAULTS,
+            (full, held) -> {}),
         -1);
     return OrderChecker.check(ARRIVALS, history, Map.of(), Set.of());
   }

@@ -37,8 +37,10 @@ class PartitionOwnerTest {
 
   private PartitionOwner takeOver(int maxAttempts) {
     var settings =
-        new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), maxAttempts, () -> 0);
-    return PartitionOwner.takeOver(store, PARTITION, 0, this::saveProgress, settings);
+        new RetrySettings(
+            Duration.ofSeconds(1), Duration.ofSeconds(60), maxAttempts, 10_000, () -> 0);
+    return PartitionOwner.takeOver(
+        store, PARTITION, 0, this::saveProgress, settings, (full, held) -> {});
   }
 
   @Test

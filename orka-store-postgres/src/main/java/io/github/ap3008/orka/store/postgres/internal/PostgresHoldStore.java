@@ -85,7 +85,18 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
               row -> row.getLong(1),
               partition,
               savedProgress);
-      return new Takeover(epoch, heldKeys, Set.copyOf(storedPositions));
+      return new Takeover(
+          epoch, heldKeys, Set.copyOf(storedPositions), heldEvents(transaction, partition));
+    });
+  }
+
+  @Override
+  public Count count(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event) {
+    return inTransaction(transaction -> {
+      lockClaim(transaction, partition, epoch);
+      boolean onHold = lockHold(transaction, partition, keyHash);
+      return new Count(
+          heldEvents(transaction, partition), onHold && !isStored(transaction, partition, event));
     });
   }
 
@@ -154,6 +165,16 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
       throws SQLException {
     return transaction.exists(
         "select 1 from orka.held_key" + THIS_KEY + " for update", partition, keyHash);
+  }
+
+  private static int heldEvents(Transaction transaction, GroupPartition partition)
+      throws SQLException {
+    return transaction
+        .query(
+            "select count(*) from orka.held_event" + THIS_PARTITION + " and state = 'HELD'",
+            row -> row.getInt(1),
+            partition)
+        .get(0);
   }
 
   private static boolean isStored(Transaction transaction, GroupPartition partition, RawEvent event)

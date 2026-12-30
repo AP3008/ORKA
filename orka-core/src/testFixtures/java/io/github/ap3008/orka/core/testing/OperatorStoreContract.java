@@ -202,7 +202,7 @@ public abstract class OperatorStoreContract {
               throw new IOException("down");
             },
             NEVER_WAITS,
-            new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100));
+            new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100, 10_000));
     while (onlyKey().state() == State.WAITING) {
       assertTrue(worker.round());
     }

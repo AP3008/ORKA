@@ -2,6 +2,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
@@ -10,6 +11,7 @@ import io.github.ap3008.orka.core.testing.HeldEvent;
 import io.github.ap3008.orka.core.testing.HoldStoreOwnerContract;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
@@ -67,6 +69,45 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
     store().hold(PARTITION, epoch, new byte[] {1}, event, "", Duration.ofSeconds(1));
 
     assertEquals(timestamp, heldEvent(PARTITION, 1).orElseThrow().event().timestamp());
+  }
+
+  @Test
+  void counting10000HeldEventsReadsOnlyAnIndex() throws SQLException {
+    long epoch = store().takeOver(PARTITION, 0).epoch();
+    TestDatabase.execute(
+        database,
+        "insert into orka.held_event (group_id, topic, partition, record_offset, key_hash,"
+            + " record_value, state, held_at) select 'payments', 'transfers', n % 4, n,"
+            + " int4send(n % 100), int4send(n), 'HELD', now() from generate_series(1, 40000) n");
+    TestDatabase.execute(database, "vacuum analyze orka.held_event");
+    var statements = new ArrayList<String>();
+    var recorder = new Interceptor();
+    recorder.sql =
+        sql -> {
+          statements.add(sql);
+          return sql;
+        };
+    var event = new RawEvent(1, 0, null, null, List.of());
+
+    var count =
+        new PostgresHoldStore(recorder.over(database))
+            .count(PARTITION, epoch, new byte[] {1}, event);
+
+    assertEquals(10_000, count.heldEvents());
+    var counting = statements.stream().filter(sql -> sql.contains("count(*)")).toList().get(0);
+    var plan = new StringBuilder();
+    try (var connection = database.getConnection();
+        var explain = connection.prepareStatement("explain " + counting)) {
+      explain.setString(1, "payments");
+      explain.setString(2, "transfers");
+      explain.setInt(3, 0);
+      try (var rows = explain.executeQuery()) {
+        while (rows.next()) {
+          plan.append(rows.getString(1)).append('\n');
+        }
+      }
+    }
+    assertTrue(plan.toString().contains("Index Only Scan using held_event_held"), plan::toString);
   }
 
   @Override

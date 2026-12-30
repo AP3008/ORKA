@@ -48,6 +48,12 @@ subprojects {
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
         testLogging.exceptionFormat = TestExceptionFormat.FULL
+        systemProperties(providers.systemPropertiesPrefixedBy("orka.random.").get())
+        addTestOutputListener { _, event ->
+            if (event.message.startsWith("RANDOM RUNS:")) {
+                logger.lifecycle(event.message.trimEnd())
+            }
+        }
     }
 }
 

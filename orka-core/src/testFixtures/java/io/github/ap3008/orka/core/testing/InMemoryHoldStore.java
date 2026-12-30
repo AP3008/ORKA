@@ -1,5 +1,7 @@
 package io.github.ap3008.orka.core.testing;
 
+import static java.util.stream.Collectors.toSet;
+
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
@@ -82,7 +84,17 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     return new Takeover(
         partition.epoch,
         partition.holds.keySet().stream().map(ByteBuffer::array).toList(),
-        Set.copyOf(partition.events.tailMap(savedProgress).keySet()));
+        Set.copyOf(partition.events.tailMap(savedProgress).keySet()),
+        heldEvents(partition));
+  }
+
+  @Override
+  public synchronized Count count(GroupPartition id, long epoch, byte[] keyHash, RawEvent event) {
+    var partition = checkEpoch(id, epoch);
+    return new Count(
+        heldEvents(partition),
+        partition.holds.containsKey(ByteBuffer.wrap(keyHash))
+            && !partition.events.containsKey(event.position()));
   }
 
   @Override
@@ -261,6 +273,27 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     return partition(id).holds.get(ByteBuffer.wrap(keyHash)).firstRetry;
   }
 
+  /** The hashes of all keys on hold. */
+  public synchronized Set<ByteBuffer> holds(GroupPartition id) {
+    return Set.copyOf(partition(id).holds.keySet());
+  }
+
+  public synchronized Set<ByteBuffer> holdsThatNeedAttention(GroupPartition id) {
+    return partition(id).holds.entrySet().stream()
+        .filter(hold -> hold.getValue().nextAttempt == null)
+        .map(Map.Entry::getKey)
+        .collect(toSet());
+  }
+
+  public synchronized List<HeldEvent> heldEvents(GroupPartition id) {
+    return partition(id).events.values().stream().flatMap(Optional::stream).toList();
+  }
+
+  /** Ends a key's hold even if held events are left. Only for a broken version of the lift. */
+  public synchronized void dropHold(GroupPartition id, byte[] keyHash) {
+    partition(id).holds.remove(ByteBuffer.wrap(keyHash));
+  }
+
   private static Instant after(Instant now, Duration delay) {
     return delay == null ? null : now.plus(delay);
   }
@@ -304,6 +337,10 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     return partition.events.values().stream()
         .flatMap(Optional::stream)
         .filter(event -> ByteBuffer.wrap(event.keyHash()).equals(key));
+  }
+
+  private static int heldEvents(Partition partition) {
+    return (int) partition.events.values().stream().filter(Optional::isPresent).count();
   }
 
   private static void store(Partition partition, HeldEvent stored) {

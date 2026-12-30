@@ -2,6 +2,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.util.function.UnaryOperator;
@@ -36,12 +37,16 @@ final class Interceptor {
           } else if (method.getName().equals("close") && pooled != null) {
             return null;
           }
-          try {
-            return method.invoke(connection, arguments);
-          } catch (InvocationTargetException e) {
-            throw e.getCause();
-          }
+          return invoke(connection, method, arguments);
         });
+  }
+
+  static Object invoke(Connection connection, Method method, Object[] arguments) throws Throwable {
+    try {
+      return method.invoke(connection, arguments);
+    } catch (InvocationTargetException e) {
+      throw e.getCause();
+    }
   }
 
   static <T> T proxy(Class<T> type, InvocationHandler handler) {

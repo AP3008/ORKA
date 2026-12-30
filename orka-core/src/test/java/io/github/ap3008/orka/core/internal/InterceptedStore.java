@@ -23,6 +23,14 @@ class InterceptedStore implements HoldStore, LeaseStore {
   }
 
   @Override
+  public Count count(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event) {
+    before.run();
+    var count = store.count(partition, epoch, keyHash, event);
+    after.run();
+    return count;
+  }
+
+  @Override
   public boolean append(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event) {
     before.run();
     boolean stored = store.append(partition, epoch, keyHash, event);
