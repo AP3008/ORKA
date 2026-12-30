@@ -33,8 +33,10 @@ import javax.sql.DataSource;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.record.TimestampType;
@@ -480,6 +482,87 @@ class WorkerTest {
       int runs = runs(app).size();
       await().during(Duration.ofSeconds(3)).atMost(TIMEOUT).until(() -> runs(app).size() == runs);
     }
+  }
+
+  /** G2 and G5: a held event waits for the older ones of its key. */
+  @Test
+  void runsEventsAgainInOrderWhenProgressIsMovedBack() throws Exception {
+    holdSamsLastEventAndMoveProgressBack();
+    nextAttempt("1 hour");
+
+    try (var app = start()) {
+      await().atMost(TIMEOUT).until(() -> held().size() == 3 && !isReplaying());
+      nextAttempt("0 seconds");
+      await().atMost(TIMEOUT).until(() -> succeeded(app) == 4 && holds() == 0);
+
+      assertThat(order(app)).containsExactly("1 consumer", "0 worker", "2 worker", "3 worker");
+    }
+  }
+
+  /** G5: the workers start before the first event arrives, so before the replay is noticed. */
+  @Test
+  void runsADueEventAgainInItsPlaceIfItRanBeforeTheReplayWasNoticed() throws Exception {
+    holdSamsLastEventAndMoveProgressBack();
+    nextAttempt("0 seconds");
+
+    try (var noTakeover = database().getConnection();
+        var lock =
+            noTakeover.prepareStatement(
+                "select from orka.partition_claim where topic = ? for update")) {
+      noTakeover.setAutoCommit(false);
+      lock.setString(1, topic);
+      lock.execute();
+      try (var app = start()) {
+        await().atMost(TIMEOUT).until(() -> succeeded(app) == 1 && holds() == 0);
+        noTakeover.rollback();
+        await().atMost(TIMEOUT).until(() -> succeeded(app) == 5 && !isReplaying());
+
+        assertThat(order(app))
+            .containsExactly("3 worker", "0 consumer", "1 consumer", "2 consumer", "3 consumer");
+      }
+    }
+  }
+
+  /** Sam's events are 0, 2 and 3. Event 1 is another customer's, and was held and handled. */
+  private void holdSamsLastEventAndMoveProgressBack() throws Exception {
+    createTopic(topic, Map.of());
+    try (var app = start()) {
+      handler(
+          app,
+          record -> {
+            if (record.offset() == 3 || (record.offset() == 1 && !onWorker())) {
+              throw new IllegalStateException("boom");
+            }
+          });
+      send("sam", "deposit");
+      send("lee", "deposit");
+      send("sam", "withdrawal");
+      send("sam", "transfer");
+      await().atMost(TIMEOUT).until(() -> succeeded(app) == 3 && held().size() == 1);
+    }
+    try (var admin = Admin.create(kafka())) {
+      var start = Map.of(new TopicPartition(topic, 0), new OffsetAndMetadata(0));
+      admin.alterConsumerGroupOffsets(topic, start).all().get();
+    }
+  }
+
+  private void nextAttempt(String fromNow) {
+    new JdbcTemplate(database())
+        .update(
+            "update orka.held_key set next_attempt_at = now() + ?::interval where topic = ?",
+            fromNow,
+            topic);
+  }
+
+  private boolean isReplaying() {
+    return query("select replay_until is not null from orka.partition_claim where topic = ?")
+        .equals(List.of("t"));
+  }
+
+  private static List<String> order(ConfigurableApplicationContext app) {
+    return runs(app).stream()
+        .map(run -> run.event().number() + (run.onWorker() ? " worker" : " consumer"))
+        .toList();
   }
 
   private static boolean aWorkerWaitsForAConnection() {

@@ -25,5 +25,6 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 - Moving progress back to exactly the highest stored event looks like a crash. If that event was handled, it is skipped, and the later ones run again.
 - An app that moves its consumer back while it already owns the partition causes no takeover, so ORKA doesn't notice the replay, and events it has handled can be left out.
 - In the starter, a partition is taken over when its first event arrives. A mark that a new owner has to clear stays until then.
+- Workers start before that first event arrives. So held events that are due can run once more before the replay is noticed, possibly several of a key, in order. They then run again in their place.
 - If the highest stored event never arrives again, for example because the topic is compacted, the next event after it ends the replay. Until one arrives, the held keys of that partition stay paused.
 - The randomized test moves progress back too, and lets instances wake up with old progress and old events.
