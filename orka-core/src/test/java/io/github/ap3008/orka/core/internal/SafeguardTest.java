@@ -113,7 +113,7 @@ class SafeguardTest {
     for (long position = progress; position < ARRIVALS.size(); position++) {
       long current = position;
       owner.arrived(
-          new RawEvent(position, 0, new byte[] {1}, null, List.of()),
+          new RawEvent(position, 0, "CreateTime", null, new byte[] {1}, null, List.of()),
           () -> {
             run(current, current != failing);
             if (current == failing) {

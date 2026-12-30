@@ -74,13 +74,22 @@ public abstract class HoldStoreOwnerContract {
 
     store().hold(PARTITION, epoch, SAM, full(5, headers), ERROR, RETRY);
     store().append(PARTITION, epoch, SAM, full(6, headers));
-    store().hold(PARTITION, epoch, PRIYA, new RawEvent(7, 0, null, null, List.of()), ERROR, RETRY);
+    store()
+        .hold(
+            PARTITION,
+            epoch,
+            PRIYA,
+            new RawEvent(7, 0, "CreateTime", null, null, null, List.of()),
+            ERROR,
+            RETRY);
 
     for (long position : new long[] {5, 6}) {
       var held = heldEvent(PARTITION, position).orElseThrow();
       assertArrayEquals(SAM, held.keyHash());
       assertEquals(position, held.event().position());
       assertEquals(1234, held.event().timestamp());
+      assertEquals("LogAppendTime", held.event().timestampType());
+      assertEquals(3, held.event().leaderEpoch());
       assertArrayEquals(new byte[] {0, -1}, held.event().key());
       assertArrayEquals(new byte[] {7}, held.event().value());
       assertEquals(
@@ -92,6 +101,7 @@ public abstract class HoldStoreOwnerContract {
     var empty = heldEvent(PARTITION, 7).orElseThrow().event();
     assertArrayEquals(null, empty.key());
     assertArrayEquals(null, empty.value());
+    assertEquals(null, empty.leaderEpoch());
   }
 
   @Test
@@ -360,10 +370,11 @@ public abstract class HoldStoreOwnerContract {
   }
 
   private static RawEvent full(long position, List<Header> headers) {
-    return new RawEvent(position, 1234, new byte[] {0, -1}, new byte[] {7}, headers);
+    return new RawEvent(
+        position, 1234, "LogAppendTime", 3, new byte[] {0, -1}, new byte[] {7}, headers);
   }
 
   private static RawEvent event(long position) {
-    return new RawEvent(position, 0, new byte[] {9}, new byte[] {9}, List.of());
+    return new RawEvent(position, 0, "CreateTime", null, new byte[] {9}, new byte[] {9}, List.of());
   }
 }

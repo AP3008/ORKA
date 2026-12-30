@@ -597,6 +597,8 @@ public abstract class OperatorStoreContract {
     assertArrayEquals(SAM, skipped.contents().event().key());
     assertArrayEquals(new byte[] {9}, skipped.contents().event().value());
     assertEquals(1234, skipped.contents().event().timestamp());
+    assertEquals("LogAppendTime", skipped.contents().event().timestampType());
+    assertEquals(3, skipped.contents().event().leaderEpoch());
     assertEquals(ERROR, skipped.contents().error());
   }
 
@@ -642,6 +644,6 @@ public abstract class OperatorStoreContract {
   }
 
   private static RawEvent event(long position, byte[] key) {
-    return new RawEvent(position, 1234, key, new byte[] {9}, List.of());
+    return new RawEvent(position, 1234, "LogAppendTime", 3, key, new byte[] {9}, List.of());
   }
 }
