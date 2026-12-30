@@ -477,6 +477,73 @@ class WorkerTest {
     }
   }
 
+  /** G1, G2 and G5: a seek during a poll takes effect on the next poll. */
+  @ParameterizedTest
+  @ValueSource(strings = {"RECORD", "BATCH"})
+  void replaysInOrderWhenTheAppSeeksBackWithoutARebalance(String ackMode) throws Exception {
+    createTopic(topic, Map.of());
+    send("priya", "deposit");
+    send("sam", "deposit");
+    send("sam", "transfer");
+    send("priya", "deposit");
+    send("priya", "transfer");
+    try (var app =
+        start(
+            "interceptor=true",
+            "spring.kafka.listener.auto-startup=false",
+            "spring.kafka.listener.ack-mode=" + ackMode,
+            "first-delay=60s")) {
+      handler(
+          app,
+          record -> {
+            if (record.offset() == 2 || (record.offset() == 1 && !onWorker())) {
+              throw new IllegalStateException("boom");
+            }
+          });
+      var partition = new TopicPartition(topic, 0);
+      var progress = new CompletableFuture<Long>();
+      var seek = new CompletableFuture<Void>();
+      app.getBean(App.class).intercept =
+          (record, consumer) -> {
+            if (record.offset() == 3 && !progress.isDone()) {
+              seek.orTimeout(60, TimeUnit.SECONDS).join();
+              consumer.seek(partition, 0);
+            }
+            if (record.offset() == 1 && seek.isDone()) {
+              progress.complete(consumer.committed(Set.of(partition)).get(partition).offset());
+            }
+            return record;
+          };
+      listener(app).start();
+      await().atMost(TIMEOUT).until(() -> held().size() == 2);
+      nextAttempt("0 seconds");
+      await()
+          .atMost(TIMEOUT)
+          .until(() ->
+              query("select attempts from orka.held_event where topic = ? and record_offset = 2")
+                  .equals(List.of("1")));
+      nextAttempt("1 hour");
+      handler(app, record -> {});
+      assertThat(order(app)).containsExactly("0 consumer", "1 consumer", "1 worker", "2 worker");
+      runs(app).clear();
+      seek.complete(null);
+      await().atMost(TIMEOUT).until(() -> runs(app).size() >= 5);
+      nextAttempt("0 seconds");
+      await().atMost(TIMEOUT).until(() -> holds() == 0);
+
+      assertThat(order(app))
+          .containsExactly(
+              "3 consumer",
+              "4 consumer",
+              "0 consumer",
+              "3 consumer",
+              "4 consumer",
+              "1 worker",
+              "2 worker");
+      assertThat(progress.get(60, TimeUnit.SECONDS)).isEqualTo(ackMode.equals("BATCH") ? 0L : 1L);
+    }
+  }
+
   /** G2 and G5: a held event waits for the older ones of its key. */
   @Test
   void runsEventsAgainInOrderWhenProgressIsMovedBack() throws Exception {
@@ -720,6 +787,7 @@ class WorkerTest {
     final List<Run> runs = new CopyOnWriteArrayList<>();
     final List<Seen> seen = new CopyOnWriteArrayList<>();
     final AtomicInteger intercepted = new AtomicInteger();
+    volatile RecordInterceptor<Object, Object> intercept = (record, consumer) -> record;
     volatile Handler handler = record -> {};
 
     @Bean
@@ -751,11 +819,11 @@ class WorkerTest {
     RecordInterceptor<Object, Object> interceptor() {
       return (record, consumer) -> {
         intercepted.incrementAndGet();
-        return record;
+        return intercept.intercept(record, consumer);
       };
     }
 
-    @OrderedRetry
+    @OrderedRetry(initialDelay = "${first-delay:1s}")
     @KafkaListener(
         id = "payments",
         groupId = "${group}",
