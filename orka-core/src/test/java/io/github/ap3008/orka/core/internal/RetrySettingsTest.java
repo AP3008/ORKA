@@ -50,7 +50,9 @@ class RetrySettingsTest {
         new RetrySettings(SECOND, MINUTE, 100, 10_000, () -> -1).delayAfter(7));
   }
 
-  /** G4: a failure whose wait can't be computed could never be stored. */
+  /**
+   * G3: a failure whose wait can't be computed could never be held, so its partition would stop.
+   */
   @Test
   void longestDelayIs365Days() {
     assertEquals(YEAR, new RetrySettings(SECOND, YEAR, 100, 1, () -> 0).delayAfter(99));

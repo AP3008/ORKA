@@ -192,7 +192,7 @@ final class RetryWorkers<K, V> implements Timing {
     }
   }
 
-  private static String rootOf(Exception failure) {
+  static String rootOf(Throwable failure) {
     return NestedExceptionUtils.getMostSpecificCause(failure).getClass().getName();
   }
 

@@ -6,7 +6,6 @@ import io.github.ap3008.orka.core.internal.OperatorStore;
 import java.time.Duration;
 import java.util.concurrent.ScheduledExecutorService;
 import org.apache.commons.logging.LogFactory;
-import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.log.LogAccessor;
 
 /**
@@ -47,8 +46,7 @@ final class SkippedCleanUp {
       if (!thread.isShutdown()) {
         LOG.warn(() ->
             "ORKA can't wipe the contents of old skipped events, because of a %s. It tries again in an hour. The whole exception is logged at DEBUG."
-                .formatted(
-                    NestedExceptionUtils.getMostSpecificCause(failure).getClass().getName()));
+                .formatted(RetryWorkers.rootOf(failure)));
       }
       LOG.debug(failure, "Wiping skipped events failed");
     }

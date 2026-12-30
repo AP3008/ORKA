@@ -32,7 +32,7 @@ public @interface OrderedRetry {
 
   /**
    * How many times one event may fail, counting its first run, before its key needs attention and
-   * is no longer retried. 1 or more; {@code 1} means no retries.
+   * is no longer retried. 1 or more, and 100 by default; {@code 1} means no retries.
    *
    * <p>With the default delays, 100 attempts take about 94 minutes. More attempts survive a longer
    * outage without an operator. Fewer tell you earlier about an event that can never succeed. Until
@@ -41,8 +41,9 @@ public @interface OrderedRetry {
   String maxAttempts() default "100";
 
   /**
-   * How long an event waits after its first failure. Above 0. The wait doubles with each further
-   * failure, up to {@link #maxDelay}, and each wait is up to 20% shorter or longer at random.
+   * How long an event waits after its first failure. Above 0, and 1 second by default. The wait
+   * doubles with each further failure, up to {@link #maxDelay}, and each wait is up to 20% shorter
+   * or longer at random.
    *
    * <p>A short wait gets a customer going again sooner after a brief failure, but calls a system
    * that is in trouble more often. Workers look for due events once a second, so a wait below
@@ -52,7 +53,7 @@ public @interface OrderedRetry {
 
   /**
    * The longest wait between two attempts, before the random 20%. At least {@link #initialDelay},
-   * and at most 365 days.
+   * and at most 365 days. 60 seconds by default.
    *
    * <p>After a long outage, a key can wait this long before ORKA notices that everything works
    * again. A shorter one notices sooner, but retries more often during the outage and uses up
@@ -61,9 +62,9 @@ public @interface OrderedRetry {
   String maxDelay() default "60s";
 
   /**
-   * How many events may be held for one partition at a time. 1 or more. At the limit, the first
-   * event that has to be held stops its consumer thread until there is room, and other customers
-   * wait too. No event is lost.
+   * How many events may be held for one partition at a time. 1 or more, and 10,000 by default. At
+   * the limit, the first event that has to be held stops its consumer thread until there is room,
+   * and other customers wait too. No event is lost.
    *
    * <p>A higher limit survives a longer outage, but needs more space in your database. While Kafka
    * delivers old events again after a reset of the consumer group, the limit doesn't apply.
@@ -72,8 +73,8 @@ public @interface OrderedRetry {
 
   /**
    * How many events of this listener can be retried at once, on each instance of the application. 1
-   * or more. Each worker is a thread of its own beside the consumer threads, so the method must be
-   * safe to run on several threads at once, for different keys.
+   * or more, and 4 by default. Each worker is a thread of its own beside the consumer threads, so
+   * the method must be safe to run on several threads at once, for different keys.
    *
    * <p>More workers clear many held keys faster, but take more connections from the application's
    * pool. A worker uses one for a moment, to look for a due key, to renew its claim and to save a

@@ -3,6 +3,7 @@ package io.github.ap3008.orka.spring.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -17,10 +18,13 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -97,6 +101,35 @@ class SkippedRetentionSettingsTest {
         .containsOnlyOnce("ORKA can't wipe")
         .contains("java.sql.SQLException")
         .doesNotContain("sam's data");
+  }
+
+  /** The database may answer only after the app has stopped, or never. */
+  @Test
+  @Timeout(30)
+  void stoppingWaitsForNothingAndIsNoFailure(CapturedOutput output) throws Exception {
+    var wiping = new CountDownLatch(1);
+    var answer = new CountDownLatch(1);
+    OperatorStore slow = mock();
+    doAnswer(
+            call -> {
+              wiping.countDown();
+              while (answer.getCount() > 0) {
+                Thread.onSpinWait();
+              }
+              throw new IllegalStateException("closed");
+            })
+        .when(slow)
+        .wipeSkipped(any());
+    var executor = Executors.newSingleThreadScheduledExecutor();
+    var cleanUp = new SkippedCleanUp(slow, WEEK, executor);
+    wiping.await();
+
+    cleanUp.stop();
+    assertThat(executor.isTerminated()).isFalse();
+    answer.countDown();
+
+    assertThat(executor.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
+    assertThat(output).doesNotContain("ORKA can't wipe");
   }
 
   private void skip(long position) {

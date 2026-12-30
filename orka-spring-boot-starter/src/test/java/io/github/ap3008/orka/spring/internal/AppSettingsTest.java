@@ -123,6 +123,22 @@ class AppSettingsTest {
         });
   }
 
+  /** Spring can stop and start an app, and a lazy bean can bring the first listener late. */
+  @Test
+  void theCleanUpFollowsTheAppAndItsFirstListener() {
+    app.withPropertyValues(TestDatabase.create().settings())
+        .withBean(TwoListeners.class, TwoListeners::new, bean -> bean.setLazyInit(true))
+        .run(context -> {
+          await().until(() -> cleanUps() == 0);
+          context.getBean(TwoListeners.class);
+          await().until(() -> cleanUps() == 1);
+          context.stop();
+          await().until(() -> cleanUps() == 0);
+          context.start();
+          await().until(() -> cleanUps() == 1);
+        });
+  }
+
   private static long cleanUps() {
     return Thread.getAllStackTraces().keySet().stream()
         .filter(thread -> thread.getName().startsWith("orka-clean-up-"))
