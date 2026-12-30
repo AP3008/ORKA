@@ -125,14 +125,20 @@ class HoldLimitTest {
   @Test
   void g1AlmostFullIsReportedOnceAndAgainOnlyAfterDroppingBelow80Percent() {
     holdSam(7);
+    assertEquals(List.of(), reports);
     arrive(7, "sam");
+    assertEquals(List.of(8), reports);
     arrive(8, "sam");
     memory.finish(PARTITION, 0);
     arrive(9, "sam");
+    assertEquals(List.of(8), reports);
 
     memory.finish(PARTITION, 1);
     memory.finish(PARTITION, 2);
     arrive(10, "sam");
+
+    assertEquals(8, heldEvents());
+    assertEquals(List.of(8, 8), reports);
   }
 
   @Test
@@ -155,8 +161,12 @@ class HoldLimitTest {
     reports.clear();
 
     owner = takeOver(10);
+    assertEquals(List.of(8), reports);
     arrive(9, "sam");
     arrive(10, "sam");
+
+    assertRefused(11, "sam");
+    assertEquals(10, heldEvents());
   }
 
   @Test
@@ -179,6 +189,11 @@ class HoldLimitTest {
   void g1LimitOfOneHoldsOneEvent() {
     owner = takeOver(1);
     holdSam(1);
+
+    assertRefused(1, "sam");
+
+    assertEquals(List.of(1), reports);
+    assertEquals(1, heldEvents());
   }
 
   @Test
@@ -189,11 +204,16 @@ class HoldLimitTest {
     for (long position = 4; position < 7; position++) {
       arrive(position, "sam");
     }
+    assertEquals(List.of(), reports);
     arrive(7, "sam");
+    assertEquals(List.of(8), reports);
     arrive(8, "sam");
     loseTheAnswer(9);
 
     arrive(9, "sam");
+
+    assertRefused(10, "sam");
+    assertEquals(10, heldEvents());
   }
 
   @Test
