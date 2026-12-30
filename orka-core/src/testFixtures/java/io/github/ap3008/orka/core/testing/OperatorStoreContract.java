@@ -407,8 +407,8 @@ public abstract class OperatorStoreContract {
   void g2OnlyTheOldestHeldEventCanBeSkipped() {
     holdThreeOfSam(NOW);
 
-    assertRefused(Refusal.NOT_OLDEST, SAM, 2);
-    assertRefused(Refusal.NOT_OLDEST, SAM, 0);
+    assertRefused(Refusal.NOT_OLDEST, 2);
+    assertRefused(Refusal.NOT_OLDEST, 0);
 
     assertEquals(1, onlyKey().oldestPosition());
     assertEquals(3, onlyKey().heldEvents());
@@ -419,12 +419,12 @@ public abstract class OperatorStoreContract {
     holdThreeOfSam(NOW);
     operators().skip(PARTITION, SAM, 1, "Ada", "bad data");
 
-    assertRefused(Refusal.NOT_OLDEST, SAM, 1);
+    assertRefused(Refusal.NOT_OLDEST, 1);
     assertEquals(2, onlyKey().heldEvents());
 
     operators().skip(PARTITION, SAM, 2, "Ada", "bad data");
     operators().skip(PARTITION, SAM, 3, "Ada", "bad data");
-    assertRefused(Refusal.NOT_ON_HOLD, SAM, 3);
+    assertRefused(Refusal.NOT_ON_HOLD, 3);
   }
 
   @Test
@@ -432,7 +432,7 @@ public abstract class OperatorStoreContract {
     holdThreeOfSam(NOW);
     var lease = claim(LATER);
 
-    assertRefused(Refusal.RUNNING, SAM, 1);
+    assertRefused(Refusal.RUNNING, 1);
 
     assertEquals(2, leases().succeeded(lease, LATER).event().position());
     assertEquals(Optional.empty(), skippedEvent(PARTITION, 1));
@@ -444,7 +444,7 @@ public abstract class OperatorStoreContract {
     long epoch = takeOver(PARTITION);
     assertEquals(3, holds().takeOver(PARTITION, epoch, 0).replayUntil());
 
-    assertRefused(Refusal.REPLAYING, SAM, 1);
+    assertRefused(Refusal.REPLAYING, 1);
 
     holds().endReplay(PARTITION, epoch);
     operators().skip(PARTITION, SAM, 1, "Ada", "bad data");
@@ -455,8 +455,8 @@ public abstract class OperatorStoreContract {
   void g1SkipNeedsANameAndAReason() {
     hold(PARTITION, SAM, 1, NOW);
 
-    assertRefused(Refusal.BLANK_OPERATOR, SAM, 1, " ", "bad data");
-    assertRefused(Refusal.BLANK_REASON, SAM, 1, "Ada", "\n");
+    assertRefused(Refusal.BLANK_OPERATOR, 1, " ", "bad data");
+    assertRefused(Refusal.BLANK_REASON, 1, "Ada", "\n");
 
     assertEquals(1, onlyKey().heldEvents());
   }
@@ -579,16 +579,15 @@ public abstract class OperatorStoreContract {
     holds().append(PARTITION, epoch, SAM, event(3, SAM));
   }
 
-  private void assertRefused(Refusal refusal, byte[] keyHash, long position) {
-    assertRefused(refusal, keyHash, position, "Ada", "bad data");
+  private void assertRefused(Refusal refusal, long position) {
+    assertRefused(refusal, position, "Ada", "bad data");
   }
 
-  private void assertRefused(
-      Refusal refusal, byte[] keyHash, long position, String operator, String reason) {
+  private void assertRefused(Refusal refusal, long position, String operator, String reason) {
     var refused =
         assertThrows(
             SkipRefusedException.class,
-            () -> operators().skip(PARTITION, keyHash, position, operator, reason));
+            () -> operators().skip(PARTITION, SAM, position, operator, reason));
     assertEquals(refusal, refused.refusal());
   }
 

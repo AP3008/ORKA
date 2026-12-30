@@ -91,7 +91,7 @@ public interface OperatorStore {
 
   /**
    * Does the same as {@link #retry} for every key of a group and topic that was on hold when this
-   * was called. Unlike the other methods it uses several transactions, so that no owner or worker
+   * was called. Unlike {@link #retry} it uses several transactions, so that no owner or worker
    * waits for all of the keys. If it throws, some keys may be due already. Repeating it is
    * harmless.
    *
@@ -115,8 +115,9 @@ public interface OperatorStore {
    * partition is replaying, that is the reason given instead.
    *
    * @param position the event's position, for example from {@link HeldKey#oldestPosition}
-   * @param operator the operator's name, kept forever; not blank and without NUL characters
-   * @param reason why the event is skipped, kept forever; not blank and without NUL characters
+   * @param operator the operator's name, kept forever; not blank, and without NUL characters, which
+   *     PostgreSQL can't store: the call then fails each time and skips nothing
+   * @param reason why the event is skipped, kept forever; the same rules apply
    * @throws SkipRefusedException if the name or the reason is blank, the key is not on hold, a
    *     worker has a live lease on it, the partition is replaying, or the event is not the key's
    *     oldest held event; nothing changed

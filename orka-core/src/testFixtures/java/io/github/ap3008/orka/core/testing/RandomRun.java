@@ -27,12 +27,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeSet;
@@ -64,8 +66,9 @@ import java.util.function.Supplier;
  *
  * <p>A worker that claims a key whose lease is still live fails the run at once. Otherwise broken
  * leases would only lead to more runs that are left out. The same goes for a worker that claims a
- * key of a partition that is replaying, and for a skip in either case. A skipped event must never
- * run again, unless that run is left out.
+ * key of a partition that is replaying, for a skip in either case, and for a skip of an event that
+ * is not its key's oldest held one. A skipped event must never run again, unless that run is left
+ * out.
  *
  * <p><b>What a replay allows:</b> nothing extra in the order check. After progress was moved back,
  * a key's older events may repeat, and from there no event may be jumped, as after a crash (G5).
@@ -728,6 +731,11 @@ public final class RandomRun {
   private void skip(HeldKey key) {
     long position = key.oldestPosition();
     var calledAt = now;
+    var oldest =
+        store.heldEvents().stream()
+            .filter(held -> Arrays.equals(held.keyHash(), key.keyHash()))
+            .mapToLong(held -> held.event().position())
+            .min();
     call(
         "skipping event " + position,
         () -> {
@@ -754,6 +762,9 @@ public final class RandomRun {
             return;
           }
           note(Happening.SKIPPED, "has skipped it");
+          if (!oldest.equals(OptionalLong.of(position))) {
+            throw new AssertionError("It was not the key's oldest held event");
+          }
           if (replaying) {
             throw new AssertionError("The partition is replaying");
           }
