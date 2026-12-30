@@ -153,7 +153,8 @@ public final class PartitionOwner {
    *
    * @throws FallbackException if progress or the store fails, or the event must be held and the
    *     partition is at its limit and not replaying; offer the same event again
-   * @throws PartitionLostException if another owner has taken over; this call stored nothing
+   * @throws PartitionLostException if another owner has taken over; this call stored nothing,
+   *     unless it was about to end a replay
    */
   public void arrived(RawEvent event, Handler handler) {
     handleHoldOrSkip(event, handler);
@@ -164,15 +165,16 @@ public final class PartitionOwner {
   }
 
   /**
-   * Lets the workers go on. Progress is saved first, up to the replay's last event and not past it,
-   * for two reasons. Kafka refuses that if this instance has lost the partition, and then the real
-   * owner's replay must go on. And once progress is there, an instance that takes over sees no
-   * event stored past it, so it can't find the same replay again without this owner noticing.
+   * Lets the workers go on. Progress is saved first, up to the event that ends the replay and not
+   * past it, for two reasons. Kafka refuses that if this instance has lost the partition, and then
+   * the real owner's replay must go on. And once progress is there, an instance that takes over
+   * sees no event stored past it, so it can't find the same replay again without this owner
+   * noticing.
    */
-  private void endReplay(long lastPosition) {
+  private void endReplay(long position) {
     orFallback(
         () -> {
-          saveProgress.accept(lastPosition);
+          saveProgress.accept(position);
           store.endReplay(partition, epoch);
           return true;
         },

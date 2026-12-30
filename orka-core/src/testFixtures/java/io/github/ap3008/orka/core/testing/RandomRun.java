@@ -65,8 +65,10 @@ import java.util.function.Supplier;
  * <p><b>What a replay allows:</b> nothing extra in the order check. After progress was moved back,
  * a key's older events may repeat, and from there no event may be jumped, as after a crash (G5).
  * Beyond that check, every event at or after the new progress must succeed once more, or be held in
- * the end. There is one exception: an event stored exactly at the new progress, if no later one is
- * stored. That looks like a crash, so a handled event there is skipped.
+ * the end. Successes before an instance took over from that progress don't count. A replay that
+ * starts although nobody moved progress back fails the run. There is one exception: an event stored
+ * exactly at the new progress, if no later one is stored. That looks like a crash, so a handled
+ * event there is skipped.
  *
  * <p><b>What these runs can't show:</b> a store call that waits for another one and then goes on,
  * because it fails instead; and a worker that gives up its lease after 100 events, because a run
@@ -162,6 +164,9 @@ public final class RandomRun {
     /** The next event to deliver. An instance that is frozen may have fetched it long ago. */
     long position;
 
+    /** How often someone had moved progress back when this instance last read it. */
+    int movesSeen;
+
     /** Until then, none of its threads does anything. */
     Instant frozenUntil = Instant.EPOCH;
 
@@ -223,7 +228,19 @@ public final class RandomRun {
   private record LiveLease(UUID token, Instant until) {}
 
   /** Someone moved progress back to a position. */
-  private record MovedBack(long position, Instant time) {}
+  private static final class MovedBack {
+    final long position;
+
+    /** When the first instance took over that had read the progress since. */
+    Instant noticed = Instant.MAX;
+
+    /** That instance found one stored event, exactly at the position. */
+    boolean looksLikeACrash;
+
+    MovedBack(long position) {
+      this.position = position;
+    }
+  }
 
   private static final class StoreFailed extends RuntimeException {
     private static final long serialVersionUID = 1L;
@@ -272,8 +289,8 @@ public final class RandomRun {
   private final Set<UUID> lostToAReplay = new HashSet<>();
   private final List<MovedBack> movesBack = new ArrayList<>();
 
-  /** The positions from which a replay looked like a crash. */
-  private final Set<Long> looksLikeACrash = new HashSet<>();
+  /** How many moves back can't start a replay any more: it is over, or there was none. */
+  private int settledMoves;
 
   /** What the transaction that is still open changes, or null if there is none. */
   private Runnable lateEffect;
@@ -374,15 +391,14 @@ public final class RandomRun {
     var missing = new TreeSet<Long>();
     for (var moved : movesBack) {
       log.stream()
-          .filter(event -> event.number() >= moved.position())
-          .filter(event ->
-              event.number() != moved.position() || !looksLikeACrash.contains(event.number()))
+          .filter(event -> event.number() >= moved.position)
+          .filter(event -> event.number() != moved.position || !moved.looksLikeACrash)
           .filter(event -> !held.contains(event))
           .filter(event ->
               runs.stream()
                   .filter(run -> run.event().equals(event))
                   .filter(run -> run.succeeded() && !run.ownershipLost())
-                  .allMatch(run -> run.finish().isBefore(moved.time())))
+                  .allMatch(run -> run.finish().isBefore(moved.noticed)))
           .forEach(event -> missing.add(event.number()));
     }
     return missing;
@@ -413,7 +429,7 @@ public final class RandomRun {
     if (progress > 0 && chance(MOVES_BACK)) {
       kill(current);
       progress = random.nextLong(progress);
-      movesBack.add(new MovedBack(progress, now));
+      movesBack.add(new MovedBack(progress));
       who = "someone";
       note(Happening.PROGRESS_MOVED_BACK, "moves progress back to " + progress);
       start();
@@ -574,6 +590,7 @@ public final class RandomRun {
     if (instance.position < progress) {
       saveProgress(instance, instance.position);
     }
+    instance.movesSeen = movesBack.size();
     return progress;
   }
 
@@ -821,25 +838,39 @@ public final class RandomRun {
     @Override
     public Takeover takeOver(GroupPartition id, long epoch, long savedProgress) {
       pause();
+      var instance = running.instance;
       return call(
           "taking over from " + savedProgress,
           () -> store.holdStore().takeOver(id, epoch, savedProgress),
           takeover -> Change.OTHER,
           takeover -> {
+            boolean wentOn = replaying;
             replaying = takeover.replayUntil() != null;
             if (replaying) {
+              if (!wentOn && movesBack.size() == settledMoves) {
+                throw new AssertionError("Nobody moved progress back");
+              }
               note(Happening.REPLAY_FOUND, "is replaying until " + takeover.replayUntil());
               leases.values().forEach(lease -> lostToAReplay.add(lease.token()));
               leases.clear();
-            } else if (takeover.storedPositions().equals(Set.of(savedProgress))) {
-              looksLikeACrash.add(savedProgress);
+            } else {
+              settledMoves = Math.max(settledMoves, instance.movesSeen);
             }
+            movesBack.stream()
+                .limit(instance.movesSeen)
+                .filter(moved -> moved.noticed.equals(Instant.MAX))
+                .forEach(moved -> {
+                  moved.noticed = now;
+                  moved.looksLikeACrash =
+                      !replaying && takeover.storedPositions().equals(Set.of(moved.position));
+                });
           });
     }
 
     @Override
     public void endReplay(GroupPartition id, long epoch) {
       pause();
+      var instance = running.instance;
       call(
           "ending the replay",
           () -> {
@@ -852,6 +883,7 @@ public final class RandomRun {
               happenings.merge(Happening.REPLAY_ENDED, 1, Integer::sum);
             }
             replaying = false;
+            settledMoves = Math.max(settledMoves, instance.movesSeen);
           });
     }
 

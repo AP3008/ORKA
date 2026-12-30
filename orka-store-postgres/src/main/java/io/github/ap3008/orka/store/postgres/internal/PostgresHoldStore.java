@@ -70,13 +70,13 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
    * {@inheritDoc}
    *
    * <p>These must stay separate statements. Each one sees what was committed before it started. So
-   * {@link #replay} must be over before the first one that depends on a held event's state.
+   * {@link #updateReplay} must be over before the first one that depends on a held event's state.
    */
   @Override
   public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
     return inTransaction(transaction -> {
       lockClaim(transaction, partition, epoch);
-      var replayUntil = replay(transaction, partition, savedProgress);
+      var replayUntil = updateReplay(transaction, partition, savedProgress);
       var heldKeys =
           transaction.query(
               "select key_hash from orka.held_key" + THIS_PARTITION,
@@ -106,7 +106,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
    * are handled. The keys are locked in the order of {@link #retryNext}, or the two can deadlock.
    * The highest position is read before that, which is safe: only owners add or delete events.
    */
-  private static Optional<Long> replay(
+  private static Optional<Long> updateReplay(
       Transaction transaction, GroupPartition partition, long savedProgress) throws SQLException {
     var until =
         transaction

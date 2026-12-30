@@ -462,6 +462,39 @@ class StoreRaceTest {
     assertEquals(2, second.result());
   }
 
+  /** An operator's retry of all keys locks them in the same order, or the two can deadlock. */
+  @Test
+  void g4ReplayLocksTheKeysInOrder() throws Exception {
+    assertEquals(3, claimWhileAReplayWaitsForSam(REAL).event().position());
+  }
+
+  @Test
+  void g4InAnotherOrderTheReplayAlreadyHoldsTheLaterKey() throws Exception {
+    assertNull(
+        claimWhileAReplayWaitsForSam(
+            sql -> sql.replace("order by key_hash for", "order by key_hash desc for")));
+  }
+
+  private Lease claimWhileAReplayWaitsForSam(UnaryOperator<String> sql) throws Exception {
+    byte[] priya = {2};
+    var store = new PostgresHoldStore(database);
+    store.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    var priyasEvent = new RawEvent(3, 0, priya, priya, List.of());
+    store.hold(PARTITION, epoch, priya, priyasEvent, "", Duration.ZERO);
+    var replaying = new Interceptor();
+    replaying.sql = sql;
+
+    var retrying = startAndPause(first -> first.retry(PARTITION, SAM), REAL);
+    var takeover =
+        threads.submit(() -> takeOver(new PostgresHoldStore(replaying.over(database)), 1));
+    assertTrue(waitsForALock(takeover));
+    var lease = store.claim("payments", "transfers", LEASE);
+    resume.countDown();
+    retrying.get();
+    takeover.get();
+    return lease;
+  }
+
   @Test
   void g3ListAndTheOwnerDoNotWaitForEachOther() throws Exception {
     hold(Duration.ZERO);

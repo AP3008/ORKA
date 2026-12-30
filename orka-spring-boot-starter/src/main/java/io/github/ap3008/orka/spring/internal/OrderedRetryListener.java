@@ -138,14 +138,16 @@ final class OrderedRetryListener<K, V>
   /**
    * An event before the saved progress was fetched by an instance that has lost the partition
    * since, or the application moved the consumer back. Saving its position tells the two apart:
-   * Kafka refuses it from the first one, which must not start a replay (ADR 0009).
+   * Kafka refuses it from the first one, which must not start a replay or end one (ADR 0009). The
+   * same goes for an event of a group without saved progress.
    */
   private static long savedProgress(TopicPartition partition, long first, Consumer<?, ?> consumer) {
     var saved = consumer.committed(Set.of(partition)).get(partition);
-    if (saved != null && first < saved.offset()) {
-      saveProgress(partition, first, consumer);
+    if (saved != null && saved.offset() <= first) {
+      return saved.offset();
     }
-    return saved == null ? first : Math.min(saved.offset(), first);
+    saveProgress(partition, first, consumer);
+    return first;
   }
 
   private static void saveProgress(

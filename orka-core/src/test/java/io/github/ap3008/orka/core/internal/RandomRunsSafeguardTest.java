@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.core.internal;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.testing.InMemoryHoldStore;
@@ -8,10 +9,12 @@ import io.github.ap3008.orka.core.testing.RandomRun.Result;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /** Shows that random runs catch a version without one of the safeguards in ADR 0008. */
@@ -36,6 +39,19 @@ class RandomRunsSafeguardTest {
     assertCaught(
         run -> new InMemoryRandomRunStore(run, NoReplayDetection::new),
         result -> !result.report().violations().isEmpty() && !result.notRunAgain().isEmpty());
+  }
+
+  @Test
+  void g5TakingACrashForAReplayIsNoticed() {
+    var failure =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                assertCaught(
+                    run -> new InMemoryRandomRunStore(run, CrashIsAReplay::new), result -> false));
+
+    var cause = Stream.iterate((Throwable) failure, Objects::nonNull, Throwable::getCause);
+    assertTrue(cause.anyMatch(found -> "Nobody moved progress back".equals(found.getMessage())));
   }
 
   private static void assertCaught(
@@ -73,6 +89,18 @@ class RandomRunsSafeguardTest {
       return memory.heldEvents(lease.partition()).stream()
           .filter(held -> Arrays.equals(held.keyHash(), lease.keyHash()))
           .allMatch(held -> held.event().position() == lease.event().position());
+    }
+  }
+
+  /** Takes an event stored exactly at the saved progress for a replay. */
+  private static final class CrashIsAReplay extends InterceptedStore {
+    CrashIsAReplay(InMemoryHoldStore memory) {
+      super(memory);
+    }
+
+    @Override
+    public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
+      return super.takeOver(partition, epoch, savedProgress - 1);
     }
   }
 

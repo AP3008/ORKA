@@ -39,6 +39,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
@@ -119,10 +121,14 @@ class OrderedRetryListenerTest {
    * G4, G5: an instance fetched event 5, froze and lost the partition. Its old position must not
    * look like a replay, which nobody would end (ADR 0009).
    */
-  @Test
-  void doesNotTakeOverFromAnEventThatKafkaRefusesToSave() {
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(longs = 10)
+  void doesNotTakeOverFromAnEventThatKafkaRefusesToSave(@Nullable Long saved) {
     when(consumer.committed(Set.of(PARTITION)))
-        .thenReturn(Map.of(PARTITION, new OffsetAndMetadata(10)));
+        .thenReturn(
+            Collections.singletonMap(
+                PARTITION, saved == null ? null : new OffsetAndMetadata(saved)));
     doThrow(new CommitFailedException())
         .when(consumer)
         .commitSync(Map.of(PARTITION, new OffsetAndMetadata(5)));

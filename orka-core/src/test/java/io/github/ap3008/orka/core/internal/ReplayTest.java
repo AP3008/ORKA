@@ -262,6 +262,43 @@ class ReplayTest {
     assertEquals(List.of(1L, 2L, 3L, 4L), runs);
   }
 
+  /** The owner doesn't run or store the last event, but it must end the replay all the same. */
+  @Test
+  void g4SkippedLastEventEndsTheReplayAlsoAfterACrash() throws Exception {
+    publish("priya", "sam", "lee");
+    failures.putAll(Map.of(2L, 1, 3L, 1));
+    startFrom(1);
+    deliver(3);
+    memory.skip(PARTITION, 3);
+    replayFrom(1);
+    deliver(2);
+    store.before = ReplayTest::crash;
+    assertThrows(Crash.class, () -> deliver(3));
+    store.before = () -> {};
+    assertEquals(3, progress);
+
+    startFrom(progress);
+    assertNothingToRetry();
+    deliver(3);
+    retry();
+
+    assertEquals(List.of(1L, 2L), runs);
+  }
+
+  @Test
+  void g4ReplayWhoseLastPositionCouldNotBeSavedEndsWhenTheEventIsOfferedAgain() throws Exception {
+    replaySamUntilTheLastEvent();
+    beforeSaving = ReplayTest::refuse;
+    assertThrows(FallbackException.class, () -> deliver(4));
+    assertNothingToRetry();
+    beforeSaving = () -> {};
+
+    deliver(4);
+    retry();
+
+    assertEquals(List.of(1L, 2L, 3L, 4L), runs);
+  }
+
   /** Until the real owner stores something, it doesn't notice that it lost its epoch. */
   @Test
   void g4TakeoverRightAfterAReplayEndedDoesNotFindItAgain() throws Exception {
@@ -315,7 +352,7 @@ class ReplayTest {
   }
 
   @Test
-  void g1OperatorsRetryDoesNotStartAKeyDuringTheReplay() throws Exception {
+  void g2OperatorsRetryDoesNotStartAKeyDuringTheReplay() throws Exception {
     holdSamsFourthEvent();
     failures.put(4L, 1);
     retry();
