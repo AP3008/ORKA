@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
@@ -89,12 +90,16 @@ public final class PartitionOwner {
 
   private boolean reportedAlmostFull;
 
+  /** Null if the partition is not replaying. */
+  private @Nullable Long replayUntil;
+
   private PartitionOwner(
       HoldStore store,
       GroupPartition partition,
       LongConsumer saveProgress,
       RetrySettings settings,
       LimitListener limitListener,
+      long epoch,
       HoldStore.Takeover takeover) {
     this.store = store;
     this.partition = partition;
@@ -102,9 +107,10 @@ public final class PartitionOwner {
     this.settings = settings;
     this.limitListener = limitListener;
     this.almostFullAt = (int) Math.ceilDiv(settings.maxHeldPerPartition() * 4L, 5);
-    this.epoch = takeover.epoch();
+    this.epoch = epoch;
     this.storedPositions = Set.copyOf(takeover.storedPositions());
     takeover.heldKeys().forEach(key -> heldKeys.add(ByteBuffer.wrap(key)));
+    this.replayUntil = takeover.replayUntil();
     updateHeldEvents(takeover.heldEvents());
   }
 
@@ -112,22 +118,29 @@ public final class PartitionOwner {
    * Takes over a partition that was just assigned. Until this returns, no event of the partition
    * may be handled.
    *
-   * @param savedProgress the position Kafka delivers from
+   * @param savedProgress reads the position Kafka delivers from; called once, after no earlier
+   *     owner can store events any more
    * @param saveProgress saves progress up to, not including, a position; returns only once Kafka
    *     has it, and throws if that failed
-   * @throws FallbackException if the store fails; the partition is not ready, so try again
+   * @throws FallbackException if the store or reading progress fails; the partition is not ready,
+   *     so try again
+   * @throws PartitionLostException if another owner has taken over meanwhile
    */
   public static PartitionOwner takeOver(
       HoldStore store,
       GroupPartition partition,
-      long savedProgress,
+      LongSupplier savedProgress,
       LongConsumer saveProgress,
       RetrySettings settings,
       LimitListener limitListener) {
-    var takeover =
-        orFallback(
-            () -> store.takeOver(partition, savedProgress), "Could not take over " + partition);
-    return new PartitionOwner(store, partition, saveProgress, settings, limitListener, takeover);
+    return orFallback(
+        () -> {
+          long epoch = store.raiseEpoch(partition);
+          var takeover = store.takeOver(partition, epoch, savedProgress.getAsLong());
+          return new PartitionOwner(
+              store, partition, saveProgress, settings, limitListener, epoch, takeover);
+        },
+        "Could not take over " + partition);
   }
 
   /**
@@ -135,11 +148,38 @@ public final class PartitionOwner {
    * may be offered. Anything the handler throws holds the event, except {@link OutOfMemoryError},
    * which is passed on. So is any {@link Error} from the store or from saving progress.
    *
+   * <p>If this event is the last one of a replay, workers may claim the partition's keys again once
+   * this returns. Progress must not be saved past the event before that.
+   *
    * @throws FallbackException if progress or the store fails, or the event must be held and the
    *     partition is at its limit; offer the same event again
    * @throws PartitionLostException if another owner has taken over; this call stored nothing
    */
   public void arrived(RawEvent event, Handler handler) {
+    handleHoldOrSkip(event, handler);
+    if (replayUntil != null && event.position() >= replayUntil) {
+      endReplay(event.position());
+      replayUntil = null;
+    }
+  }
+
+  /**
+   * Lets the workers go on. Progress is saved first, up to the replay's last event and not past it,
+   * for two reasons. Kafka refuses that if this instance has lost the partition, and then the real
+   * owner's replay must go on. And once progress is there, an instance that takes over sees no
+   * event stored past it, so it can't find the same replay again without this owner noticing.
+   */
+  private void endReplay(long lastPosition) {
+    orFallback(
+        () -> {
+          saveProgress.accept(lastPosition);
+          store.endReplay(partition, epoch);
+          return true;
+        },
+        "Could not end the replay of " + partition);
+  }
+
+  private void handleHoldOrSkip(RawEvent event, Handler handler) {
     if (storedPositions.contains(event.position())) {
       return;
     }

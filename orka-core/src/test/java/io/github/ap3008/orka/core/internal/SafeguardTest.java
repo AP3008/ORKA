@@ -6,10 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import io.github.ap3008.orka.core.testing.InMemoryHoldStore;
 import io.github.ap3008.orka.core.testing.OrderChecker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
-import io.github.ap3008.orka.core.testing.OrderChecker.Guarantee;
 import io.github.ap3008.orka.core.testing.OrderChecker.Report;
 import io.github.ap3008.orka.core.testing.OrderChecker.Run;
-import io.github.ap3008.orka.core.testing.OrderChecker.Violation;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,13 +37,10 @@ class SafeguardTest {
   }
 
   @Test
-  void g5StoringBeforeSavingProgressRunsAnOlderEventLast() {
-    var jump = List.of(ARRIVALS.get(1), ARRIVALS.get(3));
-
+  void g5StoringBeforeSavingProgressLooksLikeAReplayAndRunsAllAgain() {
     var report = crashAfterStoring(new InterceptedStore(memory), lostInTheCrash -> {});
 
-    assertEquals(
-        List.of(new Violation(Guarantee.G5_REPEATS_IN_ORDER, "sam", jump)), report.violations());
+    assertEquals(new Report(List.of(), 3, 0), report);
   }
 
   @Test
@@ -53,11 +48,10 @@ class SafeguardTest {
     var store =
         new InterceptedStore(memory) {
           @Override
-          public Takeover takeOver(GroupPartition partition, long savedProgress) {
+          public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
             assertEquals(progress, savedProgress);
-            var takeover = super.takeOver(partition, savedProgress);
-            return new Takeover(
-                takeover.epoch(), takeover.heldKeys(), Set.of(), takeover.heldEvents());
+            var takeover = super.takeOver(partition, epoch, savedProgress);
+            return new Takeover(takeover.heldKeys(), Set.of(), takeover.heldEvents(), null);
           }
         };
 
@@ -69,7 +63,12 @@ class SafeguardTest {
     var store = new InterceptedStore(memory);
     var owner =
         PartitionOwner.takeOver(
-            store, PARTITION, 0, this::saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
+            store,
+            PARTITION,
+            () -> 0,
+            this::saveProgress,
+            RetrySettings.DEFAULTS,
+            (full, held) -> {});
     store.after = SafeguardTest::loseTheAnswer;
     assertThrows(FallbackException.class, () -> deliver(owner, 1));
 
@@ -91,7 +90,7 @@ class SafeguardTest {
   private Report crashAfterStoring(InterceptedStore store, LongConsumer saveProgress) {
     var owner =
         PartitionOwner.takeOver(
-            store, PARTITION, 0, saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
+            store, PARTITION, () -> 0, saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
     store.after = SafeguardTest::crash;
     assertThrows(Crash.class, () -> deliver(owner, 2));
 
@@ -102,7 +101,7 @@ class SafeguardTest {
         PartitionOwner.takeOver(
             store,
             PARTITION,
-            progress,
+            () -> progress,
             this::saveProgress,
             RetrySettings.DEFAULTS,
             (full, held) -> {}),

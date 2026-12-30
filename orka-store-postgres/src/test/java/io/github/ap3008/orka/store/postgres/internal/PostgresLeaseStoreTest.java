@@ -80,6 +80,8 @@ class PostgresLeaseStoreTest extends LeaseStoreContract {
         var explain = connection.prepareStatement("explain " + statements.get(0))) {
       explain.setString(1, "payments");
       explain.setString(2, "transfers");
+      explain.setString(3, "payments");
+      explain.setString(4, "transfers");
       try (var rows = explain.executeQuery()) {
         while (rows.next()) {
           plan.append(rows.getString(1)).append('\n');

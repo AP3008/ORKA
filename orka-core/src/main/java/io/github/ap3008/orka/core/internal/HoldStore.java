@@ -26,14 +26,19 @@ public interface HoldStore {
   /**
    * What a new owner needs to know.
    *
-   * @param epoch identifies this owner; higher than any earlier owner's
    * @param heldKeys the hashes of all keys on hold
    * @param storedPositions the positions of all stored events at or after the saved progress,
-   *     whatever their state
+   *     whatever their state; in a replay, without the handled ones, which run again
    * @param heldEvents how many events of the partition are held; handled and skipped events don't
    *     count
+   * @param replayUntil the position that the owner must pass before it calls {@link #endReplay}, or
+   *     null if the partition is not replaying
    */
-  record Takeover(long epoch, List<byte[]> heldKeys, Set<Long> storedPositions, int heldEvents) {}
+  record Takeover(
+      List<byte[]> heldKeys,
+      Set<Long> storedPositions,
+      int heldEvents,
+      @Nullable Long replayUntil) {}
 
   /**
    * How full a partition is, and whether one event would add to that.
@@ -44,8 +49,37 @@ public interface HoldStore {
    */
   record Count(int heldEvents, boolean wouldAppend) {}
 
-  /** Makes the caller the partition's owner. Raises the epoch before it reads anything. */
-  Takeover takeOver(GroupPartition partition, long savedProgress);
+  /**
+   * Makes the caller the partition's owner. From now on, no earlier owner can store anything.
+   *
+   * @return the epoch that identifies this owner; higher than any earlier owner's
+   */
+  long raiseEpoch(GroupPartition partition);
+
+  /**
+   * Loads what the new owner needs, and finds out whether the partition is replaying.
+   *
+   * <p>If an event is stored past the saved progress, someone moved progress back, and the
+   * partition is replaying until the highest stored position. An event stored exactly at the saved
+   * progress proves nothing, because a crash leaves one there. A replay that an earlier owner
+   * didn't finish goes on, unless the saved progress is already past its end.
+   *
+   * <p>If the partition is replaying, this also deletes the handled events at or after the saved
+   * progress, so that they run again, and takes every lease of the partition away. Held and skipped
+   * events stay. Workers claim no key of the partition until the replay ends (ADR 0009).
+   *
+   * @param savedProgress must be read after {@link #raiseEpoch} returned. Otherwise another owner
+   *     could have saved progress and stored events since, which would look like a replay
+   */
+  Takeover takeOver(GroupPartition partition, long epoch, long savedProgress);
+
+  /**
+   * Lets workers claim the partition's keys again. Does nothing if it is not replaying.
+   *
+   * <p>The caller has passed the end of the replay and saved progress up to that event or a later
+   * one.
+   */
+  void endReplay(GroupPartition partition, long epoch);
 
   /** Counts the partition's held events. Stores nothing. */
   Count count(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event);

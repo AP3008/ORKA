@@ -53,25 +53,30 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     this.dataSource = dataSource;
   }
 
+  @Override
+  public long raiseEpoch(GroupPartition partition) {
+    return inTransaction(transaction ->
+        transaction
+            .query(
+                "insert into orka.partition_claim as claim (group_id, topic, partition, epoch)"
+                    + " values (?, ?, ?, 1) on conflict (group_id, topic, partition)"
+                    + " do update set epoch = claim.epoch + 1 returning epoch",
+                row -> row.getLong(1),
+                partition)
+            .get(0));
+  }
+
   /**
    * {@inheritDoc}
    *
-   * <p>These must stay separate statements. Each one sees what was committed before it started, so
-   * the reads see everything the old owner stored only if they start after the epoch's row is
-   * locked.
+   * <p>These must stay separate statements. Each one sees what was committed before it started. So
+   * {@link #replay} must be over before the first one that depends on a held event's state.
    */
   @Override
-  public Takeover takeOver(GroupPartition partition, long savedProgress) {
+  public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
     return inTransaction(transaction -> {
-      long epoch =
-          transaction
-              .query(
-                  "insert into orka.partition_claim as claim (group_id, topic, partition, epoch)"
-                      + " values (?, ?, ?, 1) on conflict (group_id, topic, partition)"
-                      + " do update set epoch = claim.epoch + 1 returning epoch",
-                  row -> row.getLong(1),
-                  partition)
-              .get(0);
+      lockClaim(transaction, partition, epoch);
+      var replayUntil = replay(transaction, partition, savedProgress);
       var heldKeys =
           transaction.query(
               "select key_hash from orka.held_key" + THIS_PARTITION,
@@ -86,7 +91,65 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
               partition,
               savedProgress);
       return new Takeover(
-          epoch, heldKeys, Set.copyOf(storedPositions), heldEvents(transaction, partition));
+          heldKeys,
+          Set.copyOf(storedPositions),
+          heldEvents(transaction, partition),
+          replayUntil.orElse(null));
+    });
+  }
+
+  /**
+   * Starts a replay, goes on with one or ends it. Returns its end, or empty if there is none.
+   *
+   * <p>Workers don't lock {@code partition_claim} (ADR 0008), so one may be recording a success
+   * right now. Locking the partition's keys waits for it, and only then can this see which events
+   * are handled. The keys are locked in the order of {@link #retryNext}, or the two can deadlock.
+   * The highest position is read before that, which is safe: only owners add or delete events.
+   */
+  private static Optional<Long> replay(
+      Transaction transaction, GroupPartition partition, long savedProgress) throws SQLException {
+    var until =
+        transaction
+            .query(
+                "update orka.partition_claim set replay_until = case"
+                    + " when stored.highest > ? then stored.highest"
+                    + " when replay_until >= ? then replay_until end"
+                    + " from (select max(record_offset) highest from orka.held_event"
+                    + THIS_PARTITION
+                    + ") stored"
+                    + THIS_PARTITION
+                    + " returning replay_until",
+                row -> Optional.ofNullable(row.getObject(1, Long.class)),
+                savedProgress,
+                savedProgress,
+                partition,
+                partition)
+            .get(0);
+    if (until.isPresent()) {
+      transaction.query(
+          "select 1 from orka.held_key" + THIS_PARTITION + " order by key_hash for update",
+          row -> true,
+          partition);
+      transaction.update(
+          "update orka.held_key set lease_token = null, lease_until = null" + THIS_PARTITION,
+          partition);
+      transaction.update(
+          "delete from orka.held_event"
+              + THIS_PARTITION
+              + " and record_offset >= ? and state = 'DONE'",
+          partition,
+          savedProgress);
+    }
+    return until;
+  }
+
+  @Override
+  public void endReplay(GroupPartition partition, long epoch) {
+    inTransaction(transaction -> {
+      lockClaim(transaction, partition, epoch);
+      transaction.update(
+          "update orka.partition_claim set replay_until = null" + THIS_PARTITION, partition);
+      return true;
     });
   }
 
@@ -227,24 +290,33 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
 
   /**
    * These must stay separate statements. The first one can lock a key just after another worker
-   * finished an event of it, and only a statement that starts later is sure to see that.
+   * finished an event of it, or just after a replay of its partition started, and only a statement
+   * that starts later is sure to see that. After such a replay, the next search leaves the
+   * partition out.
    */
   private static @Nullable Lease claim(
       Transaction transaction, String group, String topic, Duration length) throws SQLException {
-    var due =
-        transaction.query(
-            "select partition, key_hash from orka.held_key"
-                + " where group_id = ? and topic = ? and state = 'WAITING'"
-                + " and next_attempt_at <= now()"
-                + " and (lease_until is null or lease_until <= now())"
-                + " order by next_attempt_at limit 1 for update skip locked",
-            row -> new Key(new GroupPartition(group, topic, row.getInt(1)), row.getBytes(2)),
-            group,
-            topic);
-    if (due.isEmpty()) {
-      return null;
-    }
-    var key = due.get(0);
+    Key key;
+    do {
+      var due =
+          transaction.query(
+              "select partition, key_hash from orka.held_key"
+                  + " where group_id = ? and topic = ? and state = 'WAITING'"
+                  + " and next_attempt_at <= now()"
+                  + " and (lease_until is null or lease_until <= now())"
+                  + " and partition not in (select partition from orka.partition_claim"
+                  + " where group_id = ? and topic = ? and replay_until is not null)"
+                  + " order by next_attempt_at limit 1 for update skip locked",
+              row -> new Key(new GroupPartition(group, topic, row.getInt(1)), row.getBytes(2)),
+              group,
+              topic,
+              group,
+              topic);
+      if (due.isEmpty()) {
+        return null;
+      }
+      key = due.get(0);
+    } while (isReplaying(transaction, key.partition()));
     var token = UUID.randomUUID();
     transaction.update(
         "update orka.held_key set lease_token = ?, lease_until = " + FROM_NOW + THIS_KEY,
@@ -254,6 +326,13 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
         key.hash());
     var oldest = oldestHeld(transaction, key.partition(), key.hash()).get(0);
     return new Lease(key.partition(), key.hash(), token, oldest.event(), oldest.attempts());
+  }
+
+  private static boolean isReplaying(Transaction transaction, GroupPartition partition)
+      throws SQLException {
+    return transaction.exists(
+        "select 1 from orka.partition_claim" + THIS_PARTITION + " and replay_until is not null",
+        partition);
   }
 
   @Override

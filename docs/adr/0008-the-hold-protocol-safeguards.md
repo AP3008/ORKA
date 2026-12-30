@@ -6,7 +6,8 @@ Healthy events never touch the database: only a partition's owner can add a hold
 |---|---|
 | Storing an event and lifting a hold both lock the key's `held_key` row | An event is stored just as the hold is lifted, and no worker ever reaches it |
 | The owner's epoch is checked, and its `partition_claim` row locked, in the same transaction that stores the event | A paused old owner stores an event after the new owner loaded the holds, and later events overtake it |
-| Progress is saved up to an event before that event is stored, every time | After a crash, an older event runs after a newer one, and a replay can't be told apart from a crash (ADR 0009) |
+| Progress is saved up to an event before that event is stored, every time | After a crash, the stored event is past the progress. That looks like a replay (ADR 0009), and handled events run again for no reason |
+| A new owner reads the saved progress only after it has raised the epoch | An instance that froze between the two takes its old progress for a replay. The real owner doesn't know, so nobody ends it, and no worker claims a key of the partition again |
 | Events already stored are skipped when Kafka delivers them again | After a crash, a handled event runs once more. After a crash or a replay, an event that an operator skipped runs after all |
 | The owner adds a key to its list before it stores the hold | The hold is stored but the answer is lost. The owner doesn't know about it and runs a later event of that key |
 | An owner's call waits until its earlier calls have taken effect or can't any more, or it fails. In PostgreSQL the owner locks `partition_claim` with `for update`, not `for share` | A call the owner gave up on commits late. Its hold appears after the owner was told there is none, and later events overtake it |
@@ -19,4 +20,5 @@ Progress is saved before every stored event, so after a crash at most one stored
 
 - Some of these failures are rare. In a throwaway simulation, switching off one rule failed in as few as 5 of 3,000 random runs, so each rule needs a test that forces the exact timing. Random runs alone prove nothing.
 - The last two rules came from building the owner's half. In another throwaway simulation, adding the key only after the store answered broke the order in 7,923 of 300,000 random runs.
+- Taking over a partition is two transactions: one raises the epoch, one loads the holds. Kafka is asked for the progress in between, so no database lock waits for Kafka.
 - Workers never lock `partition_claim`, not even with `for share`. A steady stream of shared locks overtakes an owner that waits `for update`, until its call times out. It would also hide a missing `held_key` lock: with both locks, the test for the first rule can't fail.

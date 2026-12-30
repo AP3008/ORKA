@@ -1,6 +1,7 @@
 package io.github.ap3008.orka.core.internal;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.stream.Collectors.toSet;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -46,7 +47,7 @@ class HoldLimitTest {
     return PartitionOwner.takeOver(
         store,
         PARTITION,
-        0,
+        () -> 0,
         progress::add,
         settings(limit),
         (partition, heldEvents) -> {
@@ -330,6 +331,8 @@ class HoldLimitTest {
   }
 
   private Set<Long> stored() {
-    return memory.takeOver(PARTITION, 0).storedPositions();
+    return memory.heldEvents(PARTITION).stream()
+        .map(held -> held.event().position())
+        .collect(toSet());
   }
 }

@@ -349,7 +349,7 @@ public abstract class OperatorStoreContract {
   }
 
   private long takeOver(GroupPartition partition) {
-    return holds().takeOver(partition, 0).epoch();
+    return holds().raiseEpoch(partition);
   }
 
   private void hold(GroupPartition partition, byte[] keyHash, long position, Duration firstRetry) {

@@ -137,7 +137,7 @@ class PostgresWorkerTest {
     var failure = new IOException(message);
     var atOnce = new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100, 10_000);
     var owner =
-        PartitionOwner.takeOver(store, PARTITION, 0, saved -> {}, atOnce, (full, held) -> {});
+        PartitionOwner.takeOver(store, PARTITION, () -> 0, saved -> {}, atOnce, (full, held) -> {});
 
     owner.arrived(
         event(1),
@@ -178,7 +178,7 @@ class PostgresWorkerTest {
   }
 
   private long holdTwoEvents() {
-    long epoch = store.takeOver(PARTITION, 0).epoch();
+    long epoch = store.raiseEpoch(PARTITION);
     store.hold(PARTITION, epoch, SAM, event(1), "", Duration.ZERO);
     assertTrue(store.append(PARTITION, epoch, SAM, event(2)));
     return epoch;

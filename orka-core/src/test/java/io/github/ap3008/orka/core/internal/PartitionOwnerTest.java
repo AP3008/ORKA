@@ -40,7 +40,7 @@ class PartitionOwnerTest {
         new RetrySettings(
             Duration.ofSeconds(1), Duration.ofSeconds(60), maxAttempts, 10_000, () -> 0);
     return PartitionOwner.takeOver(
-        store, PARTITION, 0, this::saveProgress, settings, (full, held) -> {});
+        store, PARTITION, () -> 0, this::saveProgress, settings, (full, held) -> {});
   }
 
   @Test
@@ -71,7 +71,7 @@ class PartitionOwnerTest {
 
     assertEquals(List.of(0L, 1L, 2L), runs);
     assertEquals(List.of(0L, 1L), held());
-    assertEquals(2, memory.takeOver(PARTITION, 0).heldKeys().size());
+    assertEquals(2, memory.holds(PARTITION).size());
   }
 
   @Test
@@ -104,7 +104,7 @@ class PartitionOwnerTest {
   void g5OldOwnerStoresNothing() {
     failing.addAll(Set.of(0L, 1L));
     arrive(0, "sam");
-    memory.takeOver(PARTITION, 0);
+    memory.raiseEpoch(PARTITION);
 
     assertThrows(PartitionLostException.class, () -> arrive(1, "priya"));
     assertThrows(PartitionLostException.class, () -> arrive(2, "sam"));
@@ -213,7 +213,7 @@ class PartitionOwnerTest {
     arrive(1, "sam");
 
     assertEquals(List.of(0L, 1L), runs);
-    assertEquals(0, memory.takeOver(PARTITION, 0).heldKeys().size());
+    assertEquals(0, memory.holds(PARTITION).size());
   }
 
   @Test

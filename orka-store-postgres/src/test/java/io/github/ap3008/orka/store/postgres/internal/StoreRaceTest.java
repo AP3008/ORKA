@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,7 +18,9 @@ import io.github.ap3008.orka.core.internal.OperatorStore.Retry;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -75,7 +78,7 @@ class StoreRaceTest {
   @BeforeEach
   void takeOver() throws SQLException {
     TestDatabase.empty(database);
-    epoch = new PostgresHoldStore(database).takeOver(PARTITION, 0).epoch();
+    epoch = new PostgresHoldStore(database).raiseEpoch(PARTITION);
   }
 
   @AfterEach
@@ -86,7 +89,7 @@ class StoreRaceTest {
 
   @Test
   void g5NewOwnerSeesTheHoldThatTheOldOneIsStoring() throws Exception {
-    var takeover = duringAHold(REAL, store -> store.takeOver(PARTITION, 0));
+    var takeover = duringAHold(REAL, store -> takeOver(store, 1));
 
     assertTrue(takeover.waited());
     assertArrayEquals(SAM, takeover.result().heldKeys().get(0));
@@ -96,8 +99,7 @@ class StoreRaceTest {
 
   @Test
   void g5WithoutTheClaimLockTheNewOwnerMissesTheHold() throws Exception {
-    SecondCall<Takeover> takeover =
-        duringAHold(CLAIM_NOT_LOCKED, store -> store.takeOver(PARTITION, 0));
+    SecondCall<Takeover> takeover = duringAHold(CLAIM_NOT_LOCKED, store -> takeOver(store, 1));
 
     assertFalse(takeover.waited());
     assertEquals(List.of(), takeover.result().heldKeys());
@@ -186,12 +188,11 @@ class StoreRaceTest {
     var lease = holdAndClaim(LEASE);
 
     var takeover =
-        during(store -> store.succeeded(lease, LEASE), REAL, store -> store.takeOver(PARTITION, 1));
+        during(store -> store.succeeded(lease, LEASE), REAL, store -> takeOver(store, 1));
 
     assertFalse(takeover.waited());
     assertEquals(Set.of(1L), takeover.result().storedPositions());
-    long newEpoch = takeover.result().epoch();
-    assertFalse(new PostgresHoldStore(database).append(PARTITION, newEpoch, SAM, NEXT_EVENT));
+    assertFalse(new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT));
     assertFalse(isStranded());
   }
 
@@ -230,22 +231,120 @@ class StoreRaceTest {
    */
   @Test
   void g5ClaimDoesNotReturnAnEventThatWasFinishedWhileItLockedTheKey() throws Exception {
-    UnaryOperator<String> oneAtATime =
-        sql ->
-            sql.contains(" for update")
-                ? sql.replace("where", "where (select pg_advisory_xact_lock(1)) is not null and")
-                : sql;
     var expired = holdAndClaim(Duration.ZERO);
     new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
 
     var claimed =
         during(
             store -> store.succeeded(expired, null),
-            oneAtATime,
+            StoreRaceTest::oneAtATime,
             store -> store.claim("payments", "transfers", LEASE));
 
     assertTrue(claimed.waited());
     assertEquals(2, claimed.result().event().position());
+  }
+
+  @Test
+  void g5EventWhoseSuccessIsBeingRecordedWhenAReplayStartsRunsAgain() throws Exception {
+    var takeover = startAReplayDuringASuccess(REAL);
+
+    assertTrue(takeover.waited());
+    assertEquals(2, takeover.result().replayUntil());
+    assertEquals(Set.of(2L), takeover.result().storedPositions());
+  }
+
+  @Test
+  void g5WithoutTheKeyLocksTheReplayLeavesThatEventOut() throws Exception {
+    var takeover = startAReplayDuringASuccess(StoreRaceTest::replayWithoutKeyLocks);
+
+    assertFalse(takeover.waited());
+    assertEquals(Set.of(1L, 2L), takeover.result().storedPositions());
+    assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isEmpty());
+  }
+
+  @Test
+  void g5SuccessThatWaitsForTheStartOfAReplayIsNotRecorded() throws Exception {
+    var lease = holdTwoAndClaim();
+
+    var next =
+        during(
+            store -> store.takeOver(PARTITION, epoch, 1),
+            REAL,
+            store -> Optional.ofNullable(store.succeeded(lease, LEASE)));
+
+    assertTrue(next.waited());
+    assertEquals(Optional.empty(), next.result());
+    var store = new PostgresHoldStore(database);
+    assertNull(store.claim("payments", "transfers", LEASE));
+    store.endReplay(PARTITION, epoch);
+    assertEquals(1, store.claim("payments", "transfers", LEASE).event().position());
+  }
+
+  @Test
+  void g5ClaimPassesOverAKeyWhoseReplayStartsWhileItLocksTheKey() throws Exception {
+    assertEquals(new GroupPartition("payments", "transfers", 1), claimWhileAReplayStarts(REAL));
+  }
+
+  @Test
+  void g5WithoutASecondLookAtTheReplayTheClaimTakesThatKey() throws Exception {
+    assertEquals(
+        PARTITION,
+        claimWhileAReplayStarts(sql ->
+            sql.startsWith("select 1 from orka.partition_claim") ? sql + " and false" : sql));
+  }
+
+  /**
+   * As in {@link #g5ClaimDoesNotReturnAnEventThatWasFinishedWhileItLockedTheKey}, the claim's first
+   * statement starts before the replay is committed, and locks a key after that. A key of another
+   * partition is due later.
+   */
+  private GroupPartition claimWhileAReplayStarts(UnaryOperator<String> sql) throws Exception {
+    var other = new GroupPartition("payments", "transfers", 1);
+    var real = new PostgresHoldStore(database);
+    real.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    real.append(PARTITION, epoch, SAM, NEXT_EVENT);
+    real.hold(other, real.raiseEpoch(other), SAM, EVENT, "", Duration.ZERO);
+
+    var claimed =
+        during(
+            store -> store.takeOver(PARTITION, epoch, 1),
+            statement -> oneAtATime(sql.apply(statement)),
+            store -> store.claim("payments", "transfers", LEASE));
+
+    assertTrue(claimed.waited());
+    return claimed.result().partition();
+  }
+
+  @Test
+  void g5ReplayTakesTheLeaseThatAWorkerIsJustGetting() throws Exception {
+    var real = new PostgresHoldStore(database);
+    real.hold(PARTITION, epoch, SAM, EVENT, "", Duration.ZERO);
+    real.append(PARTITION, epoch, SAM, NEXT_EVENT);
+    var leases = new ArrayList<Lease>();
+
+    var takeover =
+        during(
+            store -> leases.add(store.claim("payments", "transfers", LEASE)),
+            REAL,
+            store -> takeOver(store, 1));
+
+    assertTrue(takeover.waited());
+    real.endReplay(PARTITION, epoch);
+    assertNull(real.succeeded(leases.get(0), LEASE));
+    assertEquals(1, real.claim("payments", "transfers", LEASE).event().position());
+  }
+
+  /** The replay runs from event 1, whose success is being recorded. */
+  private SecondCall<Takeover> startAReplayDuringASuccess(UnaryOperator<String> sql)
+      throws Exception {
+    var lease = holdTwoAndClaim();
+    return during(store -> store.succeeded(lease, LEASE), sql, store -> takeOver(store, 1));
+  }
+
+  private Lease holdTwoAndClaim() {
+    var lease = holdAndClaim(LEASE);
+    new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
+    return lease;
   }
 
   @Test
@@ -484,17 +583,22 @@ class StoreRaceTest {
   }
 
   /** Tries again like an owner does, because its own wait for the lock can time out first. */
-  private static Takeover takeOverWithin(Duration limit) {
+  private Takeover takeOverWithin(Duration limit) {
     long start = System.nanoTime();
     while (true) {
       try {
-        return new PostgresHoldStore(database).takeOver(PARTITION, 0);
+        return takeOver(new PostgresHoldStore(database), 0);
       } catch (IllegalStateException e) {
         if (System.nanoTime() - start > limit.toNanos()) {
           throw e;
         }
       }
     }
+  }
+
+  private Takeover takeOver(HoldStore store, long savedProgress) {
+    epoch = store.raiseEpoch(PARTITION);
+    return store.takeOver(PARTITION, epoch, savedProgress);
   }
 
   private void pause() {
@@ -524,6 +628,20 @@ class StoreRaceTest {
         }
       }
     }
+  }
+
+  /** Every statement that locks rows waits for the transaction that did so before. */
+  private static String oneAtATime(String sql) {
+    return sql.contains(" for update")
+        ? sql.replace("where", "where (select pg_advisory_xact_lock(1)) is not null and")
+        : sql;
+  }
+
+  /** A takeover that finds a replay neither waits for the partition's workers nor stops them. */
+  private static String replayWithoutKeyLocks(String sql) {
+    return sql.startsWith("update orka.held_key set lease_token = null, lease_until = null where")
+        ? sql + " and false"
+        : sql.replace("order by key_hash for update", "");
   }
 
   private static UnaryOperator<String> lock(String table, String lock) {

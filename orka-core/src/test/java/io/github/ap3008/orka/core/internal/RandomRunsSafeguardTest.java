@@ -7,6 +7,8 @@ import io.github.ap3008.orka.core.testing.RandomRun;
 import io.github.ap3008.orka.core.testing.RandomRun.Result;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.LongStream;
@@ -27,6 +29,13 @@ class RandomRunsSafeguardTest {
     assertCaught(
         run -> new InMemoryRandomRunStore(run, KeyAddedAfterTheAnswer::new),
         result -> !result.report().violations().isEmpty());
+  }
+
+  @Test
+  void g5WithoutReplayDetectionHandledEventsAreLeftOut() {
+    assertCaught(
+        run -> new InMemoryRandomRunStore(run, NoReplayDetection::new),
+        result -> !result.report().violations().isEmpty() && !result.notRunAgain().isEmpty());
   }
 
   private static void assertCaught(
@@ -64,6 +73,42 @@ class RandomRunsSafeguardTest {
       return memory.heldEvents(lease.partition()).stream()
           .filter(held -> Arrays.equals(held.keyHash(), lease.keyHash()))
           .allMatch(held -> held.event().position() == lease.event().position());
+    }
+  }
+
+  /** Skips every event that was ever stored, also in a replay. */
+  private static final class NoReplayDetection extends InterceptedStore {
+    private final Set<Long> stored = new HashSet<>();
+
+    NoReplayDetection(InMemoryHoldStore memory) {
+      super(memory);
+    }
+
+    @Override
+    public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
+      var takeover = super.takeOver(partition, epoch, Long.MAX_VALUE);
+      return new Takeover(takeover.heldKeys(), Set.copyOf(stored), takeover.heldEvents(), null);
+    }
+
+    @Override
+    public void hold(
+        GroupPartition partition,
+        long epoch,
+        byte[] keyHash,
+        RawEvent event,
+        String error,
+        Duration firstRetry) {
+      super.hold(partition, epoch, keyHash, event, error, firstRetry);
+      stored.add(event.position());
+    }
+
+    @Override
+    public boolean append(GroupPartition partition, long epoch, byte[] keyHash, RawEvent event) {
+      boolean appended = super.append(partition, epoch, keyHash, event);
+      if (appended) {
+        stored.add(event.position());
+      }
+      return appended;
     }
   }
 
