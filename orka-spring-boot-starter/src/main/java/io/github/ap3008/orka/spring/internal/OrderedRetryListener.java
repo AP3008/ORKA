@@ -1,30 +1,64 @@
 package io.github.ap3008.orka.spring.internal;
 
+import io.github.ap3008.orka.core.internal.GroupPartition;
+import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.PartitionLostException;
+import io.github.ap3008.orka.core.internal.PartitionOwner;
+import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
+import org.apache.commons.logging.LogFactory;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.utils.Utils;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.listener.AbstractMessageListenerContainer;
 import org.springframework.kafka.listener.AcknowledgingConsumerAwareMessageListener;
+import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.adapter.AbstractDelegatingMessageListenerAdapter;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.support.KafkaUtils;
 import org.springframework.kafka.support.serializer.SerializationUtils;
 
 /**
- * Sits between the container and the application's listener. One instance can serve several
- * consumer threads, so it keeps no state.
+ * Sits between the container and the application's listener, and lets a {@link PartitionOwner}
+ * decide what happens to each event.
+ *
+ * <p>One instance can serve several consumer threads. Each thread keeps its own owners, because a
+ * thread that was slow to notice that it lost a partition may still use it while another thread of
+ * the same listener already has it.
+ *
+ * <p>The container also tells this class when partitions come and go, apart from the application's
+ * own rebalance listener.
  */
 final class OrderedRetryListener<K, V>
     extends AbstractDelegatingMessageListenerAdapter<
         AcknowledgingConsumerAwareMessageListener<K, V>>
     implements AcknowledgingConsumerAwareMessageListener<K, V> {
 
-  private OrderedRetryListener(AcknowledgingConsumerAwareMessageListener<K, V> delegate) {
+  private static final LogAccessor LOG =
+      new LogAccessor(LogFactory.getLog(OrderedRetryListener.class));
+
+  private final HoldStore store;
+  private final String group;
+  private final ThreadLocal<Map<TopicPartition, PartitionOwner>> owners =
+      ThreadLocal.withInitial(HashMap::new);
+
+  private OrderedRetryListener(
+      AcknowledgingConsumerAwareMessageListener<K, V> delegate, HoldStore store, String group) {
     super(delegate);
+    this.store = store;
+    this.group = group;
   }
 
   /**
@@ -32,21 +66,28 @@ final class OrderedRetryListener<K, V>
    * ConsumerFactoryDecorator} with the name of its method. The properties are copied first, because
    * containers may share them.
    *
-   * <p>The null checks make Spring find an error that {@link #putErrorBack} put back if an error
-   * handler delivers the same record object again.
+   * <p>Also replaces the container's error handler, because any other could skip an event.
    */
   @SuppressWarnings("unchecked")
-  static <K, V> void wrap(AbstractMessageListenerContainer<K, V> container, String method) {
+  static <K, V> void wrap(
+      AbstractMessageListenerContainer<K, V> container, String method, HoldStore store) {
     var settings = container.getContainerProperties();
     container.setupMessageListener(
         new OrderedRetryListener<>(
             (AcknowledgingConsumerAwareMessageListener<K, V>)
-                Objects.requireNonNull(settings.getMessageListener())));
+                Objects.requireNonNull(settings.getMessageListener()),
+            store,
+            Objects.requireNonNull(container.getGroupId())));
     var consumerProperties = (Properties) settings.getKafkaConsumerProperties().clone();
     consumerProperties.setProperty(ConsumerFactoryDecorator.MARKER, method);
     settings.setKafkaConsumerProperties(consumerProperties);
-    settings.setCheckDeserExWhenKeyNull(true);
-    settings.setCheckDeserExWhenValueNull(true);
+    var replaced = container.getCommonErrorHandler();
+    if (replaced != null) {
+      LOG.warn(() ->
+          "ORKA replaces the error handler %s for @OrderedRetry on %s, because it could skip an event."
+              .formatted(replaced.getClass().getName(), method));
+    }
+    container.setCommonErrorHandler(new FallbackErrorHandler());
   }
 
   @Override
@@ -55,16 +96,104 @@ final class OrderedRetryListener<K, V>
       @Nullable Acknowledgment acknowledgment,
       @Nullable Consumer<?, ?> consumer) {
     var parts = RawPartsHeader.take(record);
-    if (parts != null) {
-      putErrorBack(parts.rawKey, record.headers());
-      putErrorBack(parts.rawValue, record.headers());
-      failIfUnreadable(parts.rawValue, record.headers());
-      failIfUnreadable(parts.rawKey, record.headers());
+    if (parts == null) {
+      throw new IllegalStateException(
+          "The raw parts of the event are missing. A RecordInterceptor must return the record it was"
+              + " given, or one with all of its headers.");
     }
-    delegate.onMessage(record, acknowledgment, consumer);
+    putErrorBack(parts.rawKey, record.headers());
+    putErrorBack(parts.rawValue, record.headers());
+    failIfUnreadable(parts.rawValue, record.headers());
+    failIfUnreadable(parts.rawKey, record.headers());
+
+    var partition = new TopicPartition(record.topic(), record.partition());
+    var owner = owners.get().get(partition);
+    if (owner == null) {
+      owner = takeOver(partition, record.offset(), Objects.requireNonNull(consumer));
+      owners.get().put(partition, owner);
+    }
+    try {
+      owner.arrived(rawEvent(record, parts), () -> callHandler(record, acknowledgment, consumer));
+    } catch (PartitionLostException e) {
+      owners.get().remove(partition);
+      throw e;
+    }
   }
 
-  /** Restores Spring's own error header, from which a dead letter recoverer takes the bytes. */
+  /**
+   * Kafka normally delivers from the saved progress. The first event can be later if the topic is
+   * compacted, and earlier if the application moved the consumer back. Without saved progress, the
+   * first event is where Kafka starts.
+   */
+  private PartitionOwner takeOver(TopicPartition partition, long first, Consumer<?, ?> consumer) {
+    var saved = consumer.committed(Set.of(partition)).get(partition);
+    return PartitionOwner.takeOver(
+        store,
+        new GroupPartition(group, partition.topic(), partition.partition()),
+        saved == null ? first : Math.min(saved.offset(), first),
+        position -> consumer.commitSync(Map.of(partition, new OffsetAndMetadata(position))),
+        RetrySettings.DEFAULTS);
+  }
+
+  /** Throws what the handler threw, without the exceptions that Spring wraps around it. */
+  private void callHandler(
+      ConsumerRecord<K, V> record,
+      @Nullable Acknowledgment acknowledgment,
+      @Nullable Consumer<?, ?> consumer)
+      throws Exception {
+    try {
+      delegate.onMessage(record, acknowledgment, consumer);
+    } catch (ListenerExecutionFailedException e) {
+      Exception failure = e;
+      while (failure instanceof ListenerExecutionFailedException
+          && failure.getCause() instanceof Exception cause) {
+        failure = cause;
+      }
+      throw failure;
+    }
+  }
+
+  /**
+   * NullAway can't see that the key and value may be null, because javac leaves the annotations out
+   * of a record's compact constructor.
+   */
+  @SuppressWarnings("NullAway")
+  private static RawEvent rawEvent(ConsumerRecord<?, ?> record, RawPartsHeader parts) {
+    return new RawEvent(
+        record.offset(),
+        record.timestamp(),
+        bytes(parts.rawKey),
+        bytes(parts.rawValue),
+        parts.headers.stream()
+            .map(header -> new RawEvent.Header(header.key(), header.value()))
+            .toList());
+  }
+
+  private static byte @Nullable [] bytes(RawPartsHeader.@Nullable Part part) {
+    return part == null ? null : Utils.toArray(part.bytes());
+  }
+
+  /** Called for revoked and for lost partitions. */
+  @Override
+  public void onPartitionsRevoked(@Nullable Collection<TopicPartition> partitions) {
+    super.onPartitionsRevoked(partitions);
+    if (partitions != null) {
+      owners.get().keySet().removeAll(partitions);
+    }
+  }
+
+  /**
+   * Drops the state once more, because {@link #onPartitionsRevoked} is not called if the
+   * application's own rebalance listener throws.
+   */
+  @Override
+  public void onPartitionsAssigned(
+      Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
+    owners.get().keySet().removeAll(assignments.keySet());
+    super.onPartitionsAssigned(assignments, callback);
+  }
+
+  /** Restores Spring's own error header, for a {@code RecordInterceptor} that looks at failures. */
   private static void putErrorBack(RawPartsHeader.@Nullable Part part, Headers headers) {
     if (part != null && part.error() != null) {
       var error = part.error();

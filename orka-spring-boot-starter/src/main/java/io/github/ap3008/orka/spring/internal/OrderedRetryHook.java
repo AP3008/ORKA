@@ -112,8 +112,8 @@ final class OrderedRetryHook
     return container -> {
       unconnected.remove(listener);
       UnsupportedSettings.checkContainer(method, container, registries, retryTopics);
-      database.getObject().store();
-      OrderedRetryListener.wrap(container, UnsupportedSettings.name(method));
+      OrderedRetryListener.wrap(
+          container, UnsupportedSettings.name(method), database.getObject().store());
     };
   }
 

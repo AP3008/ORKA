@@ -6,7 +6,11 @@ What changed for users in each version. ORKA uses [semantic versioning](https://
 
 ### Added
 
+- An event whose `@OrderedRetry` method fails is held in PostgreSQL, and so is every later event with the same key, without running it. Events with other keys carry on. **ORKA doesn't retry held events yet**, so they stay in the table `orka.held_event`.
+- If ORKA can't hold an event, for example because PostgreSQL is down, it stops that partition and offers the event again every second. No event is lost. Other partitions on the same consumer thread may have to wait too.
+- For now, an event that can't be deserialized stops its partition in the same way, until the app can read it.
+- ORKA replaces the error handler of a listener with `@OrderedRetry`, because it could lose events, and logs a warning at startup if the app had set one.
 - An app with a listener setting that `@OrderedRetry` doesn't support refuses to start. The message names the method, the setting and what to do instead.
-- ORKA creates its tables in the app's PostgreSQL when an app with an `@OrderedRetry` method starts. They live in their own schema, `orka`, and the app's own Flyway migrations are not touched. PostgreSQL 15 or newer is required. ORKA doesn't store events in these tables yet.
+- ORKA creates its tables in the app's PostgreSQL when an app with an `@OrderedRetry` method starts. They live in their own schema, `orka`, and the app's own Flyway migrations are not touched. PostgreSQL 15 or newer is required.
 - `@OrkaDataSource` marks the `DataSource` that ORKA uses, for apps with more than one.
 - With `orka.migrate=false`, ORKA creates nothing and only checks that its tables exist.
