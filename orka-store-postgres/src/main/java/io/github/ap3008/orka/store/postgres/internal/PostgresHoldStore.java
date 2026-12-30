@@ -508,6 +508,14 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
             limit));
   }
 
+  @Override
+  public List<HoldCount> countHolds() {
+    return inTransaction(transaction ->
+        transaction.query(
+            "select group_id, topic, count(*) from orka.held_key group by group_id, topic",
+            row -> new HoldCount(row.getString(1), row.getString(2), row.getLong(3))));
+  }
+
   private static Instant instant(ResultSet row, int column) throws SQLException {
     return row.getObject(column, OffsetDateTime.class).toInstant();
   }

@@ -249,6 +249,19 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   }
 
   @Override
+  public synchronized List<HoldCount> countHolds() {
+    var keys = new HashMap<List<String>, Long>();
+    partitions.forEach((id, partition) -> {
+      if (!partition.holds.isEmpty()) {
+        keys.merge(List.of(id.group(), id.topic()), (long) partition.holds.size(), Long::sum);
+      }
+    });
+    return keys.entrySet().stream()
+        .map(entry -> new HoldCount(entry.getKey().get(0), entry.getKey().get(1), entry.getValue()))
+        .toList();
+  }
+
+  @Override
   public synchronized Retry retry(GroupPartition id, byte[] keyHash) {
     var partition = partition(id);
     var key = ByteBuffer.wrap(keyHash);

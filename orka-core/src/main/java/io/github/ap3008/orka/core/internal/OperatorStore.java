@@ -69,11 +69,24 @@ public interface OperatorStore {
    *
    * @param onlyNeedsAttention leaves out the keys that ORKA still retries on its own
    * @param after the last key of the page before, even if it is no longer on hold; or null for the
-   *     first page
+   *     first page. Only its partition and key hash count
    * @param limit the most keys to return, 1 or more; if there are fewer, this is the last page
    */
   List<HeldKey> list(
       String group, String topic, boolean onlyNeedsAttention, @Nullable HeldKey after, int limit);
+
+  /**
+   * How many keys of a group and topic are on hold.
+   *
+   * @param keys 1 or more
+   */
+  record HoldCount(String group, String topic, long keys) {}
+
+  /**
+   * Counts the held keys of every group and topic that has any, in no particular order. Never makes
+   * an owner or a worker wait.
+   */
+  List<HoldCount> countHolds();
 
   /**
    * Makes a held key due now, also if it needs attention, and sets the attempts of its oldest held

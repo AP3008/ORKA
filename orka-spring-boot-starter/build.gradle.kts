@@ -8,6 +8,7 @@ dependencies {
     compileOnly(libs.spring.boot.starter.kafka)
 
     testImplementation(testFixtures(project(":orka-core")))
+    testImplementation(libs.archunit)
     testImplementation(libs.kotlin.stdlib)
     testImplementation(libs.reactor.core)
     testImplementation(libs.spring.boot.starter.flyway)
