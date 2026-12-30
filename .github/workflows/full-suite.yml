@@ -1,8 +1,6 @@
 name: Full suite
 
 on:
-  push:
-    branches: [feat/ada-88-full-suite]
   workflow_dispatch:
     inputs:
       seed:
