@@ -30,9 +30,12 @@ class ReportTest {
             "| C | 20 [10–30] | 40 [20–60] | 60 [30–90] | 100000 [100000–100000] | 200000 [200000–200000] | 0 [0–0] | 300000 [300000–300000] |"),
         table);
     var chart = Files.readString(folder.resolve("report.svg"));
-    assertTrue(chart.contains(">40</text>"));
+    assertTrue(chart.contains(">40 [20–60]</text>"));
     assertTrue(chart.contains(">200000 [200000–200000]</text>"));
     assertTrue(chart.contains("G2"));
+    assertTrue(table.contains("50% of A’s maximum of 200 events/s"));
+    assertTrue(table.contains("Out of order"));
+    assertTrue(table.contains("p99 (ms)"));
   }
 
   @Test
@@ -108,7 +111,8 @@ class ReportTest {
             .with(Map.of("firstFailingCustomer", "" + rank, "eventsPerSecond", "100"));
     var healthy =
         new Group(
-            new Counts(7, 7, 0, 0, 1, 0, 0), new Delays((long) delay, 2L * delay, 3L * delay, ""));
+            new Counts(7, 7, 0, 0, 1, 0, 0),
+            new Delays(1000L * delay, 2000L * delay, 3000L * delay, ""));
     var failing = new Group(new Counts(3, 2, 1, 0, 2, 2, 10), new Delays(500L, 600L, 700L, ""));
     var outcome =
         new Outcome(null, 0, false, new Counts(100, 100, 0, 0, 0, 0, 0), healthy, failing);

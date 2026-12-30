@@ -36,7 +36,7 @@ bash benchmarks/compare.sh full 0 A B-growing B-fixed C D E
 
 The artifact has the search under `search` and the individual runs, Markdown and SVG under `comparison`. Regenerate both reports from just that directory with `./gradlew :benchmarks:run --args='report results/comparison'` after placing it under `benchmarks/results`.
 
-For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
+For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99 with its range. Round delays to tenths of a millisecond and counts per million to whole numbers after aggregation. A positive value that would round to zero is shown as less than the smallest displayed unit. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
 
 ## Choosing the load
 

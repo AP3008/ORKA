@@ -2,7 +2,7 @@ package io.github.ap3008.orka.benchmarks;
 
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.math.MathContext;
+import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,17 +18,18 @@ final class Report {
 
   private Report() {}
 
-  private record Range(double median, double low, double high) {
-    static Range of(DoubleStream values) {
+  private record Range(double median, double low, double high, int decimals) {
+    static Range of(DoubleStream values, int decimals) {
       var sorted = values.sorted().toArray();
       int n = sorted.length;
-      return new Range((sorted[(n - 1) / 2] + sorted[n / 2]) / 2, sorted[0], sorted[n - 1]);
+      return new Range(
+          (sorted[(n - 1) / 2] + sorted[n / 2]) / 2, sorted[0], sorted[n - 1], decimals);
     }
 
-    private static String number(double value) {
-      if (Double.isNaN(value)) return "n/a";
+    private String number(double value) {
+      if (value > 0 && value < (decimals == 0 ? 0.5 : 0.05)) return decimals == 0 ? "＜1" : "＜0.1";
       return BigDecimal.valueOf(value)
-          .round(new MathContext(9))
+          .setScale(decimals, RoundingMode.HALF_UP)
           .stripTrailingZeros()
           .toPlainString();
     }
@@ -43,10 +44,11 @@ final class Report {
   private record Row(int rank, Setup setup, List<Outcome> runs) {
     Range delay(Function<Delays, Long> percentile) {
       if (runs.stream().anyMatch(run -> run.healthy().counts().handled() == 0)) {
-        return new Range(Double.NaN, Double.NaN, Double.NaN);
+        return new Range(Double.NaN, Double.NaN, Double.NaN, 1);
       }
       return Range.of(
-          runs.stream().mapToDouble(run -> percentile.apply(run.healthy().delayMicros())));
+          runs.stream().mapToDouble(run -> percentile.apply(run.healthy().delayMicros()) / 1000.0),
+          1);
     }
 
     Range rate(ToLongFunction<Counts> count) {
@@ -58,7 +60,8 @@ final class Report {
                 return 1_000_000.0
                     * (count.applyAsLong(h) + count.applyAsLong(f))
                     / (h.sent() + f.sent());
-              }));
+              }),
+          0);
     }
   }
 
@@ -78,8 +81,18 @@ final class Report {
         first.size().equals("trial")
             ? "trial run on a shared machine, not a headline result"
             : first.size();
-    Files.writeString(folder.resolve("report.md"), markdown(title, first, rows));
-    Files.writeString(folder.resolve("report.svg"), chart(title, rows));
+    var load =
+        first.settings().eventsPerSecond()
+            + " events/s (50% of A’s maximum of "
+            + first.halfOfMaximum().maximumEventsPerSecond()
+            + " events/s found in the same job, rounded down).";
+    title +=
+        " — "
+            + (first.settings().failureDelaySeconds() == 0
+                ? "instant failures"
+                : "failures after 1 s");
+    Files.writeString(folder.resolve("report.md"), markdown(title, load, first, rows));
+    Files.writeString(folder.resolve("report.svg"), chart(title + " — " + load, rows));
   }
 
   private static List<Row> rows(List<Result> results) {
@@ -137,17 +150,15 @@ final class Report {
     return rows;
   }
 
-  private static String markdown(String title, Result first, List<Row> rows) {
+  private static String markdown(String title, String load, Result first, List<Row> rows) {
     var table = new StringBuilder("# Healthy customer delay — " + title + "\n\n");
     table
         .append("Commit `")
         .append(first.commit().id())
         .append("`, ")
-        .append(first.settings().eventsPerSecond())
-        .append(" events/s, failure delay ")
-        .append(first.settings().failureDelaySeconds())
+        .append(load)
         .append(
-            " s. Median [min–max] across runs. Delays in µs, counts per million measured events across both groups.\n\n");
+            " Median [min–max] across runs. Counts per million measured events across both groups. Overlapping ranges do not establish a speed advantage.\n");
     for (var row : rows) {
       if (row.setup() == rows.getFirst().setup()) {
         table
@@ -158,7 +169,7 @@ final class Report {
             .append(row.runs().size())
             .append(" runs per setup\n\n")
             .append(
-                "| Setup | p50 | p99 | Max | dropped | outOfOrder | unfinished | repeats |\n|---|---|---|---|---|---|---|---|\n");
+                "| Setup | p50 (ms) | p99 (ms) | Maximum (ms) | Dropped | Out of order | Unfinished | Repeats |\n|---|---|---|---|---|---|---|---|\n");
       }
       table.append(
           "| %s | %s | %s | %s | %s | %s | %s | %s |\n"
@@ -194,7 +205,7 @@ final class Report {
             <svg xmlns="http://www.w3.org/2000/svg" width="1570" height="%d" font-family="sans-serif" font-size="14" fill="#172943">
             <rect width="100%%" height="100%%" fill="white"/>
             <text x="15" y="24">%s</text>
-            <text x="15" y="52">Rank / setup</text><text x="160" y="52">Median healthy p99 (µs, linear)</text>
+            <text x="15" y="52">Rank / setup</text><text x="160" y="52">Median healthy p99 (ms, linear) [range]</text>
             <text x="590" y="52">Dropped / million [range]</text><text x="915" y="52">Out of order / million [range]</text><text x="1240" y="52">Unfinished / million [range]</text>
             """
                 .formatted(120 + rows.size() * 32, title));
@@ -207,7 +218,7 @@ final class Report {
     int y = 84;
     for (var row : rows) {
       double p99 = row.delay(Delays::p99).median();
-      long width = Math.round(300 * p99 / Math.max(1, max));
+      long width = Math.round(175 * p99 / Math.max(1, max));
       svg.append(
           """
           <text x="15" y="%d">%d / %s</text><rect x="160" y="%d" width="%d" height="16" fill="#176688"/>
@@ -221,7 +232,7 @@ final class Report {
                   width,
                   168 + width,
                   y,
-                  Range.number(p99),
+                  row.delay(Delays::p99),
                   y,
                   row.rate(Counts::dropped),
                   y,
