@@ -22,6 +22,7 @@ Issues live in Linear, in the ORKA project of the ADA team, managed with the Lin
 - Keep local runs light: the in-memory tests, plus at most the one integration test class you are working on. CI runs the rest.
 - Never run benchmarks, load tests or the full test suite on the user's machine.
 - The slow tests are in the `full-suite` workflow on GitHub. The user starts it by hand before finishing a milestone and before a release; agents don't run it locally.
+- Keep CI on a pull request reasonably short. About 5 minutes is a guide, not a rule. It must always stay under 60 minutes.
 
 ### Coding Rules
 
