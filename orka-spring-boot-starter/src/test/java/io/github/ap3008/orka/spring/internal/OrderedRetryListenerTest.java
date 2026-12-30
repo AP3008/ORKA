@@ -13,6 +13,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import io.github.ap3008.orka.core.internal.FallbackException;
@@ -157,6 +158,60 @@ class OrderedRetryListenerTest {
     verify(store, times(3)).takeOver(any(), anyLong(), anyLong());
   }
 
+  /** G5: the fallback offers the failed position again. Only a lower one starts a replay. */
+  @Test
+  void takesOverOnlyForALowerPositionDuringFallback() {
+    when(store.takeOver(any(), anyLong(), anyLong()))
+        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, 10L));
+    doThrow(new IllegalStateException()).when(store).endReplay(any(), anyLong());
+
+    deliver(5);
+    assertThrows(FallbackException.class, () -> deliver(10));
+    assertThrows(FallbackException.class, () -> deliver(10));
+    verify(store).raiseEpoch(any());
+
+    deliver(9);
+    verify(store, times(2)).raiseEpoch(any());
+  }
+
+  /** G1: after a failed takeover, even the old position needs a fresh owner. */
+  @Test
+  void neverReusesAnOwnerAfterAFailedTakeover() {
+    when(store.raiseEpoch(any()))
+        .thenReturn(1L)
+        .thenThrow(new IllegalStateException())
+        .thenReturn(3L);
+    deliver(10);
+    assertThrows(FallbackException.class, () -> deliver(5));
+    deliver(10);
+    verify(store).takeOver(new GroupPartition("group", "payments", 0), 3, 10);
+  }
+
+  /** G5: the app seeks back when Kafka assigns the partition. */
+  @Test
+  void takesOverFromThePositionChosenOnAssignment() {
+    when(consumer.committed(Set.of(PARTITION)))
+        .thenReturn(Map.of(PARTITION, new OffsetAndMetadata(20)));
+    deliver(5);
+    seekAware().onPartitionsAssigned(Map.of(PARTITION, 20L), null);
+    deliver(7);
+
+    verify(store).takeOver(new GroupPartition("group", "payments", 0), 1, 7);
+  }
+
+  /** G3: healthy events on interleaved partitions make no store calls after takeover. */
+  @Test
+  void tracksPositionsPerPartition() {
+    deliver(100);
+    deliver(1, 5);
+    verify(store, times(2)).raiseEpoch(any());
+    verify(store, times(2)).takeOver(any(), anyLong(), anyLong());
+
+    deliver(101);
+    deliver(1, 6);
+    verifyNoMoreInteractions(store);
+  }
+
   /** G1: held without its raw parts, the event would lose its key and value. */
   @ParameterizedTest
   @CsvSource({"1, 2", "1,", ", 2", ","})
@@ -168,10 +223,14 @@ class OrderedRetryListenerTest {
   }
 
   private void deliver(long position) {
+    deliver(0, position);
+  }
+
+  private void deliver(int partition, long position) {
     var record =
         new ConsumerRecord<Long, Long>(
             "payments",
-            0,
+            partition,
             position,
             0,
             TimestampType.CREATE_TIME,

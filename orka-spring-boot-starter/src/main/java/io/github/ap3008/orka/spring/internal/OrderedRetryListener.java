@@ -47,10 +47,19 @@ final class OrderedRetryListener<K, V>
   private static final LogAccessor LOG =
       new LogAccessor(LogFactory.getLog(OrderedRetryListener.class));
 
+  private static final class Assignment {
+    final PartitionOwner owner;
+    long lastPosition;
+
+    Assignment(PartitionOwner owner) {
+      this.owner = owner;
+    }
+  }
+
   private final HoldStore store;
   private final String group;
   private final RetrySettings retries;
-  private final ThreadLocal<Map<TopicPartition, PartitionOwner>> owners =
+  private final ThreadLocal<Map<TopicPartition, Assignment>> owners =
       ThreadLocal.withInitial(HashMap::new);
 
   private OrderedRetryListener(
@@ -114,15 +123,19 @@ final class OrderedRetryListener<K, V>
     }
 
     var partition = new TopicPartition(record.topic(), record.partition());
-    var owner = owners.get().get(partition);
-    if (owner == null) {
-      owner = takeOver(partition, record.offset(), Objects.requireNonNull(consumer));
-      owners.get().put(partition, owner);
+    var assignments = owners.get();
+    var assignment = assignments.get(partition);
+    if (assignment == null || record.offset() < assignment.lastPosition) {
+      assignments.remove(partition);
+      assignment =
+          new Assignment(takeOver(partition, record.offset(), Objects.requireNonNull(consumer)));
+      assignments.put(partition, assignment);
     }
+    assignment.lastPosition = record.offset();
     try {
-      owner.arrived(rawEvent(record, parts), () -> callHandler(record, parts));
+      assignment.owner.arrived(rawEvent(record, parts), () -> callHandler(record, parts));
     } catch (PartitionLostException e) {
-      owners.get().remove(partition);
+      assignments.remove(partition);
       throw e;
     }
   }

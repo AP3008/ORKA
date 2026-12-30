@@ -5,6 +5,7 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 ## How it works
 
 - **Detecting it:** a new owner first raises the partition's epoch, and only then reads the saved progress. Every earlier store call has taken effect by then or never will, and each one saved progress before it stored its event (ADR 0008). So an event stored past that progress can only mean that someone moved progress back. No extra bookkeeping is needed.
+- **Seeking back while still the owner:** each consumer thread remembers the last position offered on each partition, even if the event failed. A lower position makes the listener discard the owner before taking over again. If the takeover fails, the next attempt still needs a new owner.
 - **Forgetting:** handled events at or after the new progress are deleted so they run again. Skipped events stay skipped.
 - **Pausing:** the partition is marked as replaying up to its highest stored event. Until the owner passes that point, workers claim none of its keys. Otherwise a held event could run before the older events being replayed.
 - **Taking leases away:** the takeover also ends every lease of the partition. A retry that was running then is not recorded, even if it reports back after the replay is over, and its event runs again in its place.
@@ -23,7 +24,7 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 - Every held event costs one extra progress save in Kafka, and so does the end of a replay. Healthy events cost nothing.
 - Deleting and recreating a topic while events are held is not supported. Drain the holds first.
 - Moving progress back to exactly the highest stored event looks like a crash. If that event was handled, it is skipped, and the later ones run again.
-- An app that moves its consumer back while it already owns the partition causes no takeover, so ORKA doesn't notice the replay, and events it has handled can be left out.
+- Seeking to exactly the last position offered looks like the fallback. The owner stays in place and an event already stored can be left out.
 - In the starter, a partition is taken over when its first event arrives. A mark that a new owner has to clear stays until then.
 - Workers start before that first event arrives. So held events that are due can run once more before the replay is noticed, possibly several of a key, in order. They then run again in their place.
 - If the highest stored event never arrives again, for example because the topic is compacted, the next event after it ends the replay. Until one arrives, the held keys of that partition stay paused.
