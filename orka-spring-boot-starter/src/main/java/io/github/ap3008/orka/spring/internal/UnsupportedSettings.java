@@ -13,7 +13,6 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.framework.AopProxyUtils;
-import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.kafka.annotation.KafkaHandler;
@@ -151,11 +150,10 @@ final class UnsupportedSettings {
     checkGroup(method, container.getGroupId(), List.of(topics), registries);
   }
 
-  /** The container has no getter for its factory, which is ORKA's proxy around the real one. */
   private static void checkConsumer(
       Method method, Properties overrides, AbstractMessageListenerContainer<?, ?> container) {
-    var proxy = new DirectFieldAccessor(container).getPropertyValue("consumerFactory");
-    var original = AopProxyUtils.getSingletonTarget(Objects.requireNonNull(proxy));
+    var proxy = ConsumerFactoryDecorator.factoryOf(container);
+    var original = AopProxyUtils.getSingletonTarget(proxy);
     if (!(original instanceof DefaultKafkaConsumerFactory<?, ?> factory)
         || factory.getClass() != DefaultKafkaConsumerFactory.class) {
       throw unsupported(

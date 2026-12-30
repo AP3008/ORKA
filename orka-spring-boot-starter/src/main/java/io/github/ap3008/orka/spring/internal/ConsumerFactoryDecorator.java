@@ -2,16 +2,19 @@ package io.github.ap3008.orka.spring.internal;
 
 import java.lang.reflect.Modifier;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.kafka.config.AbstractKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
+import org.springframework.kafka.listener.AbstractMessageListenerContainer;
 import org.springframework.util.ReflectionUtils;
 
 /**
@@ -30,6 +33,12 @@ final class ConsumerFactoryDecorator implements BeanPostProcessor {
       decorate(containerFactory);
     }
     return bean;
+  }
+
+  /** A container has no getter for its factory, which is the proxy if this class made one. */
+  static Object factoryOf(AbstractMessageListenerContainer<?, ?> container) {
+    return Objects.requireNonNull(
+        new DirectFieldAccessor(container).getPropertyValue("consumerFactory"));
   }
 
   @SuppressWarnings("unchecked")

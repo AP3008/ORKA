@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.apache.commons.logging.LogFactory;
+import org.jspecify.annotations.Nullable;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -14,10 +16,12 @@ import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.core.MethodIntrospector;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.log.LogAccessor;
 import org.springframework.kafka.annotation.KafkaListenerAnnotationBeanPostProcessor.AnnotationEnhancer;
 import org.springframework.kafka.config.ContainerPostProcessor;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.listener.AbstractMessageListenerContainer;
+import org.springframework.kafka.listener.RecordInterceptor;
 import org.springframework.kafka.retrytopic.RetryTopicConfiguration;
 import org.springframework.util.ReflectionUtils;
 
@@ -28,11 +32,14 @@ import org.springframework.util.ReflectionUtils;
 final class OrderedRetryHook
     implements AnnotationEnhancer, BeanPostProcessor, Ordered, SmartInitializingSingleton {
 
+  private static final LogAccessor LOG = new LogAccessor(LogFactory.getLog(OrderedRetryHook.class));
+
   static final String BEAN_NAME = "orkaOrderedRetryHook";
 
   private final ObjectProvider<KafkaListenerEndpointRegistry> registries;
   private final ObjectProvider<RetryTopicConfiguration> retryTopics;
   private final ObjectProvider<OrkaDatabase> database;
+  private final ObjectProvider<WorkerLifecycle> workers;
   private final Set<Class<?>> checkedClasses = ConcurrentHashMap.newKeySet();
   private final CopyOnWriteArrayList<Method> methods = new CopyOnWriteArrayList<>();
   private final Set<Method> unhooked = ConcurrentHashMap.newKeySet();
@@ -41,10 +48,12 @@ final class OrderedRetryHook
   OrderedRetryHook(
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
       ObjectProvider<RetryTopicConfiguration> retryTopics,
-      ObjectProvider<OrkaDatabase> database) {
+      ObjectProvider<OrkaDatabase> database,
+      ObjectProvider<WorkerLifecycle> workers) {
     this.registries = registries;
     this.retryTopics = retryTopics;
     this.database = database;
+    this.workers = workers;
   }
 
   /** Right before Spring Kafka, which may start the listeners of a lazy bean at once. */
@@ -112,9 +121,20 @@ final class OrderedRetryHook
     return container -> {
       unconnected.remove(listener);
       UnsupportedSettings.checkContainer(method, container, registries, retryTopics);
-      OrderedRetryListener.wrap(
-          container, UnsupportedSettings.name(method), database.getObject().store());
+      warnAboutInterceptor(method, container.getRecordInterceptor());
+      var store = database.getObject().store();
+      var wrapped = OrderedRetryListener.wrap(container, UnsupportedSettings.name(method), store);
+      workers.getObject().add(() -> new RetryWorkers<>(container, wrapped, store));
     };
+  }
+
+  private static void warnAboutInterceptor(
+      Method method, @Nullable RecordInterceptor<?, ?> interceptor) {
+    if (interceptor != null) {
+      LOG.warn(() ->
+          "The record interceptor %s doesn't run when ORKA retries a held event for @OrderedRetry on %s. It runs only when Kafka delivers the event."
+              .formatted(interceptor.getClass().getName(), UnsupportedSettings.name(method)));
+    }
   }
 
   /**

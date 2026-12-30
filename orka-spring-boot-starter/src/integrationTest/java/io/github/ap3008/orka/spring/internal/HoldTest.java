@@ -69,7 +69,11 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** Failed events are held and everything else carries on, on real Kafka and PostgreSQL. */
+/**
+ * Failed events are held and everything else carries on, on real Kafka and PostgreSQL. ORKA's
+ * workers retry in the background, always in vain, so these tests look only at what happens on the
+ * consumer threads. {@link WorkerTest} covers the workers.
+ */
 @Timeout(180)
 @ExtendWith(OutputCaptureExtension.class)
 class HoldTest {
@@ -118,7 +122,7 @@ class HoldTest {
 
       assertThat(runs(app)).containsExactly("0 sam fail deposit \ufffd", "0 priya deposit");
       assertThat(held()).containsExactly("0 fail deposit \\377", "0 withdrawal");
-      assertThat(query("select last_error from orka.held_event where topic = ? and attempts = 1"))
+      assertThat(query("select last_error from orka.held_event where topic = ? and attempts > 0"))
           .containsExactly(failure + ": boom");
 
       var event = claim().event();
@@ -447,13 +451,21 @@ class HoldTest {
     return app.getBean(App.class).runs.stream().map(Run::text).toList();
   }
 
+  private static boolean onWorker() {
+    return Thread.currentThread().getName().startsWith("orka-");
+  }
+
   record Run(String text, String thread) {}
 
-  /** Counts the statements of the application and of ORKA, and can fail like a broken database. */
+  /**
+   * Counts the statements of the application and of ORKA, but not those of the workers. Can fail
+   * like a broken database.
+   */
   static class WatchedDatabase extends DelegatingDataSource {
 
     final AtomicInteger statements = new AtomicInteger();
     final List<Long> refusals = new CopyOnWriteArrayList<>();
+    final AtomicInteger workerRefusals = new AtomicInteger();
     volatile boolean down;
 
     WatchedDatabase(DataSource original) {
@@ -463,7 +475,11 @@ class HoldTest {
     @Override
     public Connection getConnection() throws SQLException {
       if (down) {
-        refusals.add(System.nanoTime());
+        if (onWorker()) {
+          workerRefusals.incrementAndGet();
+        } else {
+          refusals.add(System.nanoTime());
+        }
         throw new ClassCastException("customer data of sam");
       }
       var original = super.getConnection();
@@ -472,7 +488,7 @@ class HoldTest {
               getClass().getClassLoader(),
               new Class<?>[] {Connection.class},
               (proxy, method, arguments) -> {
-                if (method.getName().endsWith("Statement")) {
+                if (method.getName().endsWith("Statement") && !onWorker()) {
                   statements.incrementAndGet();
                 }
                 try {
@@ -542,7 +558,9 @@ class HoldTest {
     @KafkaListener(id = "payments", groupId = "${topic}", topics = "${topic}")
     void handle(ConsumerRecord<String, String> record) throws Exception {
       var text = record.partition() + " " + record.key() + " " + record.value();
-      runs.add(new Run(text, Thread.currentThread().getName()));
+      if (!onWorker()) {
+        runs.add(new Run(text, Thread.currentThread().getName()));
+      }
       if (record.value().startsWith("fail")) {
         throw failure.getConstructor(String.class).newInstance("boom");
       }
