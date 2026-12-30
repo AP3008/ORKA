@@ -1,6 +1,7 @@
 package io.github.ap3008.orka.spring.internal;
 
 import io.github.ap3008.orka.spring.OrderedRetry;
+import io.github.ap3008.orka.spring.OrkaOperations;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
@@ -8,6 +9,7 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.kafka.annotation.KafkaListenerAnnotationBeanPostProcessor;
@@ -42,6 +44,19 @@ class OrkaAutoConfiguration {
   @Bean
   static OrkaDatabase orkaInternalDatabase(ListableBeanFactory beans, OrkaProperties properties) {
     return new OrkaDatabase(beans, properties.migrate());
+  }
+
+  @Bean
+  static OrkaOperations orkaOperations(OrkaDatabase database) {
+    return new StoreOperations(database::store);
+  }
+
+  @Bean
+  static UncoveredHoldsWarning orkaUncoveredHoldsWarning(
+      ApplicationContext app,
+      OrkaDatabase database,
+      ObjectProvider<KafkaListenerEndpointRegistry> registries) {
+    return new UncoveredHoldsWarning(app, database, registries);
   }
 
   @Bean

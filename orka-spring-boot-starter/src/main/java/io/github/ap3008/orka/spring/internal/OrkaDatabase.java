@@ -4,24 +4,29 @@ import io.github.ap3008.orka.spring.OrkaDataSource;
 import io.github.ap3008.orka.store.postgres.internal.PostgresHoldStore;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.util.Objects;
 import javax.sql.DataSource;
+import org.apache.commons.logging.LogFactory;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.beans.factory.NoUniqueBeanDefinitionException;
 import org.springframework.core.NestedExceptionUtils;
+import org.springframework.core.log.LogAccessor;
 import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.function.SingletonSupplier;
 
 /**
  * ORKA's place in the application's PostgreSQL. Nothing looks for a database or connects to one
- * until {@link #store} is called.
+ * until {@link #store} or {@link #existingStore} is called.
  */
 final class OrkaDatabase {
 
+  private static final LogAccessor LOG = new LogAccessor(LogFactory.getLog(OrkaDatabase.class));
   private static final int OLDEST_VERSION = 15;
   private static final int TIMEOUT_SECONDS = 5;
   private static final String INSUFFICIENT_PRIVILEGE = "42501";
@@ -50,6 +55,39 @@ final class OrkaDatabase {
    */
   PostgresHoldStore store() {
     return store.obtain();
+  }
+
+  /**
+   * The store, or null if there is none to look into: no DataSource or no clear choice, another or
+   * too old database, no table {@code held_key}, or no right to read it. Creates nothing. The
+   * tables may be of another version of ORKA, so this is only for {@link
+   * PostgresHoldStore#countHolds}.
+   *
+   * @throws SQLException if the database failed, so that nobody knows
+   */
+  @Nullable PostgresHoldStore existingStore() throws SQLException {
+    DataSource dataSource;
+    try {
+      dataSource = findDataSource();
+    } catch (IllegalStateException e) {
+      LOG.debug(e, "This app has no DataSource for ORKA");
+      return null;
+    }
+    dataSource = withoutSpringsTransactions(dataSource);
+    try (var connection = dataSource.getConnection()) {
+      if (!isSupported(connection.getMetaData())) {
+        LOG.debug("This app's database is not one that ORKA supports");
+        return null;
+      }
+      read(connection, "select from orka.held_key limit 0");
+      return new PostgresHoldStore(dataSource);
+    } catch (SQLException e) {
+      if (isMissingOrForbidden(e)) {
+        LOG.debug(e, "This app's database has no held keys that it may read");
+        return null;
+      }
+      throw e;
+    }
   }
 
   private PostgresHoldStore open() {
@@ -96,7 +134,7 @@ final class OrkaDatabase {
           e);
     } catch (NoSuchBeanDefinitionException e) {
       throw new IllegalStateException(
-          "@OrderedRetry needs a PostgreSQL database, but the application has no DataSource. Set"
+          "ORKA needs a PostgreSQL database, but the application has no DataSource. Set"
               + " spring.datasource.url or define a DataSource bean.",
           e);
     }
@@ -122,13 +160,19 @@ final class OrkaDatabase {
 
   private static void checkVersion(Connection connection) throws SQLException {
     var database = connection.getMetaData();
-    var product = database.getDatabaseProductName();
-    int version = database.getDatabaseMajorVersion();
-    if (!product.equals("PostgreSQL") || version < OLDEST_VERSION) {
+    if (!isSupported(database)) {
       throw new IllegalStateException(
           "ORKA needs PostgreSQL %d or newer, but its DataSource connects to %s %d. To use another database, mark its DataSource with @OrkaDataSource."
-              .formatted(OLDEST_VERSION, product, version));
+              .formatted(
+                  OLDEST_VERSION,
+                  database.getDatabaseProductName(),
+                  database.getDatabaseMajorVersion()));
     }
+  }
+
+  private static boolean isSupported(DatabaseMetaData database) throws SQLException {
+    return database.getDatabaseProductName().equals("PostgreSQL")
+        && database.getDatabaseMajorVersion() >= OLDEST_VERSION;
   }
 
   /**
@@ -148,15 +192,27 @@ final class OrkaDatabase {
     }
   }
 
-  /**
-   * Reads the newest columns, so that tables made by an older version are noticed at startup and
-   * not when the first event can't be held. The timeout belongs to this statement, so the pooled
-   * connection keeps its own settings.
-   */
-  private static void checkTables(Connection connection) {
+  /** The timeout belongs to this statement, so the pooled connection keeps its own settings. */
+  private static void read(Connection connection, String sql) throws SQLException {
     try (var statement = connection.createStatement()) {
       statement.setQueryTimeout(TIMEOUT_SECONDS);
-      statement.execute(
+      statement.execute(sql);
+    }
+  }
+
+  private static boolean isMissingOrForbidden(SQLException e) {
+    return UNDEFINED_TABLE.equals(e.getSQLState())
+        || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState());
+  }
+
+  /**
+   * Reads the newest columns, so that tables made by an older version are noticed at startup and
+   * not when the first event can't be held.
+   */
+  private static void checkTables(Connection connection) {
+    try {
+      read(
+          connection,
           "select record_timestamp_type, record_leader_epoch"
               + " from orka.partition_claim, orka.held_key, orka.held_event limit 0");
     } catch (SQLException e) {
@@ -170,8 +226,7 @@ final class OrkaDatabase {
                 + " held event, create it again and run all of the files.",
             e);
       }
-      if (UNDEFINED_TABLE.equals(e.getSQLState())
-          || INSUFFICIENT_PRIVILEGE.equals(e.getSQLState())) {
+      if (isMissingOrForbidden(e)) {
         throw new IllegalStateException(
             "ORKA can't read its tables, and orka.migrate=false keeps it from creating them. Either "
                 + RUN_THE_SQL

@@ -14,6 +14,7 @@ import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.OperatorStore.HeldKey;
+import io.github.ap3008.orka.core.internal.OperatorStore.HoldCount;
 import io.github.ap3008.orka.core.internal.OperatorStore.Retry;
 import io.github.ap3008.orka.core.internal.OperatorStore.State;
 import io.github.ap3008.orka.core.internal.RawEvent;
@@ -193,6 +194,30 @@ public abstract class OperatorStoreContract {
     assertEquals(List.of(1L, 2L), listed("payments", "transfers", false));
     assertEquals(List.of(2L), listed("payments", "transfers", true));
     assertEquals(List.of(3L), listed("other", "transfers", false));
+  }
+
+  @Test
+  void g4CountHoldsCountsTheKeysOfEveryGroupAndTopic() {
+    assertEquals(List.of(), operators().countHolds());
+    long epoch = takeOver(PARTITION);
+    holds().hold(PARTITION, epoch, SAM, event(1, SAM), ERROR, NOW);
+    holds().append(PARTITION, epoch, SAM, event(2, SAM));
+    hold(new GroupPartition("payments", "transfers", 1), SAM, 3, null);
+    hold(new GroupPartition("payments", "other", 0), SAM, 4, null);
+    hold(new GroupPartition("other", "transfers", 0), SAM, 5, LATER);
+
+    assertEquals(
+        Set.of(
+            new HoldCount("payments", "transfers", 2),
+            new HoldCount("payments", "other", 1),
+            new HoldCount("other", "transfers", 1)),
+        Set.copyOf(operators().countHolds()));
+
+    leases().succeeded(leases().claim("payments", "transfers", LATER), null);
+    leases().succeeded(leases().claim("payments", "transfers", LATER), null);
+    operators().skip(new GroupPartition("payments", "transfers", 1), SAM, 3, "Ada", "bad data");
+    operators().skip(new GroupPartition("payments", "other", 0), SAM, 4, "Ada", "bad data");
+    assertEquals(List.of(new HoldCount("other", "transfers", 1)), operators().countHolds());
   }
 
   @Test
