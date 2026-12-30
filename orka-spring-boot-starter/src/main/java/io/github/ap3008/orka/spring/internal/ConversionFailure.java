@@ -13,7 +13,7 @@ import org.springframework.messaging.handler.invocation.MethodArgumentResolution
  *
  * <p>Only the stack trace shows whether the handler had been called when an exception was created.
  * It must prove that it had not. Without that proof the failure is an ordinary one, because a retry
- * too many is harmless, and a customer who needs attention for no reason is not.
+ * too many is harmless, while a wrong "needs attention" stops a customer until an operator comes.
  */
 final class ConversionFailure {
 
@@ -32,13 +32,13 @@ final class ConversionFailure {
    */
   static boolean isBeforeHandler(Throwable failure) {
     var cause = failure.getCause();
-    return hasRightType(failure)
+    return canReportConversion(failure)
         && (wasCreatedBeforeHandler(failure)
-            || (cause != null && hasRightType(cause) && wasCreatedBeforeHandler(cause)));
+            || (cause != null && canReportConversion(cause) && wasCreatedBeforeHandler(cause)));
   }
 
   /** Spring reports a missing header with a {@link MessageHandlingException}. */
-  private static boolean hasRightType(Throwable error) {
+  private static boolean canReportConversion(Throwable error) {
     return error instanceof MessageConversionException
         || error instanceof ConversionException
         || error instanceof org.springframework.core.convert.ConversionException
@@ -47,8 +47,9 @@ final class ConversionFailure {
   }
 
   /**
-   * Follows the calls from ORKA inwards, to the first one that converts the event or runs the
-   * handler. Later ones say nothing, because a handler can use the same classes of Spring itself.
+   * Follows the calls from ORKA inwards, to the first one that converts the event or that {@link
+   * InvocableHandlerMethod#invoke} makes. Later ones say nothing, because a handler can use the
+   * same classes of Spring itself.
    */
   private static boolean wasCreatedBeforeHandler(Throwable error) {
     var calls = error.getStackTrace();
@@ -57,15 +58,11 @@ final class ConversionFailure {
       var type = calls[i].getClassName();
       var method = calls[i].getMethodName();
       insideOrka |= type.equals(ORKA);
-      if (!insideOrka) {
-        continue;
-      }
-      if (type.equals(HANDLER_METHOD) && method.equals("doInvoke")) {
-        return false;
-      }
-      if ((type.equals(ADAPTER) && method.equals("toMessagingMessage"))
-          || (type.equals(HANDLER_METHOD) && method.equals("getMethodArgumentValues"))) {
+      if (insideOrka && type.equals(ADAPTER) && method.equals("toMessagingMessage")) {
         return true;
+      }
+      if (insideOrka && type.equals(HANDLER_METHOD) && !method.equals("invoke")) {
+        return method.equals("getMethodArgumentValues");
       }
     }
     return false;

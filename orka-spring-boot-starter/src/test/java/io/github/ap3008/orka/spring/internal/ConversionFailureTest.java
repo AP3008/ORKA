@@ -59,7 +59,7 @@ import org.springframework.validation.Validator;
 import org.springframework.validation.annotation.Validated;
 
 /**
- * ADR 0006 with Spring's own listeners, but without a Kafka. It depends on the names of two of
+ * ADR 0006 with Spring's own listeners, but without a Kafka. ORKA looks for the names of some of
  * Spring's methods, so these tests fail if a new version of Spring changes them.
  */
 class ConversionFailureTest {
@@ -81,7 +81,9 @@ class ConversionFailureTest {
         .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null));
   }
 
-  /** The first one fails in {@code toMessagingMessage}, the others while Spring gets arguments. */
+  /**
+   * G2. The first one fails in {@code toMessagingMessage}, the others while Spring gets arguments.
+   */
   @ParameterizedTest
   @CsvSource({
     "converter, {broken",
@@ -148,7 +150,7 @@ class ConversionFailureTest {
     verify(store).hold(any(), anyLong(), any(), any(), anyString(), notNull());
   }
 
-  /** The error handler is the app's own code, and may work the next time. */
+  /** G2. The error handler is the app's own code, and may work the next time. */
   @Test
   void retriesWhatAnErrorHandlerThrowsAboutAConversionFailure() {
     deliver("errorHandlerThatFails", "text");

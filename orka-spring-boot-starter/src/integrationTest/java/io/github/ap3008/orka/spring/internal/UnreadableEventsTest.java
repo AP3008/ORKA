@@ -158,7 +158,7 @@ class UnreadableEventsTest {
   /** G2. The handler can throw the same type as Spring, and then a retry may help. */
   @Test
   void retriesAConversionErrorOfTheHandlerItself() throws Exception {
-    failOnFirstRun(new MessageConversionException("boom"));
+    failOnConsumer(new MessageConversionException("boom"));
 
     send("sam", "{\"amount\":1}");
 
@@ -168,10 +168,17 @@ class UnreadableEventsTest {
     await().atMost(TIMEOUT).until(() -> holds(shared).isEmpty());
   }
 
-  /** G1 and G2. */
+  /** G1 and G2. The worker goes on only once all three events are held. */
   @Test
   void needsAttentionOnceAWorkerReachesBrokenJson() throws Exception {
-    failOnFirstRun(new IllegalStateException("boom"));
+    failOnConsumer(new IllegalStateException("boom"));
+    var app = shared.getBean(App.class);
+    var failing = app.failure;
+    app.failure =
+        record -> {
+          failing.maybeThrow(record);
+          await().atMost(TIMEOUT).until(() -> holds(shared).getFirst().heldEvents() == 3);
+        };
 
     send("sam", "{\"amount\":1}");
     send("sam", "{broken");
@@ -214,7 +221,7 @@ class UnreadableEventsTest {
     assertThat(output).doesNotContain("classified");
   }
 
-  private void failOnFirstRun(RuntimeException failure) {
+  private void failOnConsumer(RuntimeException failure) {
     int own = partition;
     shared.getBean(App.class).failure =
         record -> {
