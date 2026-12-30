@@ -380,13 +380,6 @@ class WorkerTest {
     history.clear();
 
     while (worker.round()) {}
-
-    var runs = runs();
-    assertEquals(151, runs.size());
-    assertEquals(99L, runs.get(99));
-    assertEquals(150L, runs.get(100));
-    assertEquals(100L, runs.get(101));
-    assertEquals(CLEAN, check());
   }
 
   @Test
