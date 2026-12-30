@@ -10,30 +10,51 @@ import io.github.ap3008.orka.core.testing.OrderChecker.Run;
 import io.github.ap3008.orka.demo.CrashApp.Moment;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.extension.TestExecutionExceptionHandler;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.opentest4j.AssertionFailedError;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-@org.junit.jupiter.api.parallel.Execution(org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT)
+@Execution(ExecutionMode.CONCURRENT)
 class CrashTest {
   private static final KafkaContainer kafka = new Containers().kafka();
   private static final PostgreSQLContainer postgres = new Containers().postgres();
   private static Admin admin;
   @TempDir Path directory;
-  private String name;
+  private String scenarioName;
   private JdbcTemplate jdbc;
+
+  @RegisterExtension
+  final TestExecutionExceptionHandler childOutput =
+      (context, failure) -> {
+        for (var point : Moment.values()) {
+          var file = output(point);
+          if (Files.exists(file)) {
+            failure.addSuppressed(new AssertionError(Files.readString(file)));
+          }
+        }
+        throw failure;
+      };
 
   @BeforeAll
   static void start() {
+    assertEquals(1, CrashApp.EVENTS.indexOf(OnePartitionTraffic.SAM_DEPOSIT));
     kafka.start();
     postgres.start();
     admin = Admin.create(Map.of("bootstrap.servers", kafka.getBootstrapServers()));
@@ -73,7 +94,7 @@ class CrashTest {
   void g5DetectsHoldBeforeProgress() throws Exception {
     crash(HOLD_FIRST);
     assertHeld();
-    var failure = assertThrows(org.opentest4j.AssertionFailedError.class, this::checkBeforeHold);
+    var failure = assertThrows(AssertionFailedError.class, this::checkBeforeHold);
     assertTrue(failure.getMessage().startsWith("already stored at progress save"));
   }
 
@@ -99,8 +120,7 @@ class CrashTest {
     assertEquals(
         1,
         jdbc.update(
-            "update runs set finished=? where finished is null",
-            java.sql.Timestamp.from(java.time.Instant.now())));
+            "update runs set finished=? where finished is null", Timestamp.from(Instant.now())));
     recoverLeasedEvent();
   }
 
@@ -116,33 +136,35 @@ class CrashTest {
     assertHeld();
     var expiry =
         jdbc.queryForObject(
-            "select lease_until from orka.held_key where lease_until > now()",
-            java.sql.Timestamp.class);
+            "select lease_until from orka.held_key where lease_until > now()", Timestamp.class);
     recover();
-    assertEquals(
-        1,
+    assertEquals(1, count("runs where pos=1 and restarted and worker and succeeded"));
+    var first =
         jdbc.queryForObject(
-            "select count(*) from runs where pos=1 and restarted and worker and succeeded and started>=?",
-            Integer.class,
-            expiry));
+            "select min(entered) from runs where pos=1 and restarted", Timestamp.class);
+    assertFalse(first.before(expiry));
   }
 
   private void crash(Moment moment) throws Exception {
-    name = "crash_" + moment.name().toLowerCase(java.util.Locale.ROOT);
-    database(postgres.getJdbcUrl()).execute("create database " + name);
+    scenarioName = "crash_" + moment.name().toLowerCase(java.util.Locale.ROOT);
+    database(postgres.getJdbcUrl()).execute("create database " + scenarioName);
     jdbc = database(url());
     jdbc.execute(
-        "create table runs(pos bigint, started timestamptz, finished timestamptz, succeeded boolean, worker boolean, restarted boolean)");
+        "create table runs(pos bigint, started timestamptz, finished timestamptz, succeeded boolean, worker boolean, restarted boolean, entered timestamptz not null)");
     run(
         moment,
         () ->
             Files.readAllLines(output(moment)).contains("STOP " + moment)
                 && ((moment != DURING_RETRY && moment != AFTER_RETRY) || progress() == 3));
+    assertEquals(1, count("runs where pos=0 and succeeded and not worker"));
     assertEquals(1, count("runs where pos=1 and not succeeded and not worker"));
+    if (moment == DURING_RETRY || moment == AFTER_RETRY) {
+      assertEquals(1, count("runs where pos=2 and succeeded and not worker"));
+    }
   }
 
   private String url() {
-    return postgres.getJdbcUrl().replace("/" + postgres.getDatabaseName(), "/" + name);
+    return postgres.getJdbcUrl().replace("/" + postgres.getDatabaseName(), "/" + scenarioName);
   }
 
   private static JdbcTemplate database(String url) {
@@ -152,10 +174,10 @@ class CrashTest {
 
   private long progress() throws Exception {
     return admin
-        .listConsumerGroupOffsets(name)
+        .listConsumerGroupOffsets(scenarioName)
         .partitionsToOffsetAndMetadata()
         .get(10, TimeUnit.SECONDS)
-        .get(new TopicPartition(name, 0))
+        .get(new TopicPartition(scenarioName, 0))
         .offset();
   }
 
@@ -184,7 +206,7 @@ class CrashTest {
                     rs.getBoolean("succeeded"),
                     false));
     var report = OrderChecker.check(arrivals, history, Map.of(), Set.of());
-    System.out.println("CRASH: " + name + " repeats " + report.repeats());
+    System.out.println("CRASH: " + scenarioName + " repeats " + report.repeats());
     assertTrue(
         report.violations().isEmpty(),
         () ->
@@ -198,7 +220,7 @@ class CrashTest {
     return directory.resolve(moment + ".log");
   }
 
-  private void run(Moment moment, java.util.concurrent.Callable<Boolean> reached) throws Exception {
+  private void run(Moment moment, Callable<Boolean> reached) throws Exception {
     var output = output(moment);
     var process =
         new ProcessBuilder(
@@ -212,9 +234,9 @@ class CrashTest {
                 "--spring.profiles.active=crash",
                 "--demo.setup=orka",
                 "--demo.partitions=1",
-                "--demo.topic=" + name,
+                "--demo.topic=" + scenarioName,
                 "--spring.kafka.bootstrap-servers=" + kafka.getBootstrapServers(),
-                "--spring.kafka.consumer.group-id=" + name,
+                "--spring.kafka.consumer.group-id=" + scenarioName,
                 "--spring.kafka.consumer.properties[session.timeout.ms]=6000",
                 "--spring.kafka.consumer.properties[group.protocol]=classic",
                 "--spring.kafka.listener.auto-startup=false",
@@ -229,8 +251,7 @@ class CrashTest {
       await().atMost(Duration.ofSeconds(100)).failFast(() -> !process.isAlive()).until(reached);
       assertTrue(process.destroyForcibly().waitFor(10, TimeUnit.SECONDS));
       assertEquals(137, process.exitValue());
-    } catch (Throwable failure) {
-      throw new AssertionError(Files.readString(output), failure);
+
     } finally {
       process.destroyForcibly();
     }

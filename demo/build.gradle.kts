@@ -20,7 +20,4 @@ tasks.named<Test>("integrationTest") {
     systemProperty("junit.jupiter.execution.parallel.enabled", "true")
     systemProperty("junit.jupiter.execution.parallel.config.strategy", "fixed")
     systemProperty("junit.jupiter.execution.parallel.config.fixed.parallelism", "5")
-    addTestOutputListener { _, event ->
-        if (event.message.startsWith("CRASH:")) logger.lifecycle(event.message.trimEnd())
-    }
 }

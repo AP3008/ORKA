@@ -6,9 +6,11 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.aopalliance.intercept.MethodInvocation;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -40,7 +42,7 @@ class CrashApp {
           SAM_WITHDRAWAL);
 
   private static final Moment moment = Moment.valueOf(System.getProperty("moment", "RESTART"));
-  private final ThreadLocal<Boolean> failed = ThreadLocal.withInitial(() -> false);
+  private static final ThreadLocal<Boolean> failed = ThreadLocal.withInitial(() -> false);
 
   public static void main(String[] args) {
     var app = new SpringApplication(DemoApplication.class, CrashApp.class).run(args);
@@ -50,16 +52,21 @@ class CrashApp {
     app.getBean(KafkaListenerEndpointRegistry.class).start();
   }
 
+  private static final ThreadLocal<Timestamp> entered = new ThreadLocal<>();
+
   @Bean
   @Primary
   Failures chosenFailure(JdbcTemplate jdbc) {
     return new Failures() {
       @Override
-      void failIfChosen(String customer, Instant start) throws InterruptedException {
+      void failIfChosen(String customer, Instant start) {
+        entered.set(jdbc.queryForObject("select clock_timestamp()", Timestamp.class));
         if (worker() && moment == Moment.DURING_RETRY) {
           jdbc.update(
-              "insert into runs values (1,?,null,false,true,false)",
-              java.sql.Timestamp.from(start));
+              "insert into runs values (?,?,null,false,true,false,?)",
+              EVENTS.indexOf(SAM_DEPOSIT),
+              Timestamp.from(start),
+              entered.get());
           stopAt(Moment.DURING_RETRY);
         }
         if (moment != Moment.RESTART && customer.equals(SAM_DEPOSIT.customer()) && !worker()) {
@@ -80,20 +87,21 @@ class CrashApp {
       @Override
       protected void add(HandlerRun run) {
         jdbc.update(
-            "insert into runs values (?,?,?,?,?,?)",
+            "insert into runs values (?,?,?,?,?,?,?)",
             run.offset(),
-            java.sql.Timestamp.from(run.startTime()),
-            java.sql.Timestamp.from(run.finishTime()),
+            Timestamp.from(run.startTime()),
+            Timestamp.from(run.finishTime()),
             run.succeeded(),
             worker(),
-            moment == Moment.RESTART);
+            moment == Moment.RESTART,
+            entered.get());
         failed.set(!run.succeeded());
         if (worker() && run.succeeded()) retrySucceeded.set(true);
       }
     };
   }
 
-  private final ThreadLocal<Boolean> retrySucceeded = ThreadLocal.withInitial(() -> false);
+  private static final ThreadLocal<Boolean> retrySucceeded = ThreadLocal.withInitial(() -> false);
   private MethodInvocation deferred;
 
   @Bean
@@ -107,7 +115,7 @@ class CrashApp {
           public Connection getConnection() throws SQLException {
             if (retrySucceeded.get()) stopAt(Moment.AFTER_RETRY);
             if (worker() && (moment == Moment.AFTER_HOLD || moment == Moment.HOLD_FIRST)) {
-              new java.util.concurrent.CompletableFuture<Void>().join();
+              waitForKill();
             }
             var connection = super.getConnection();
             if (!failed.get()) return connection;
@@ -160,10 +168,14 @@ class CrashApp {
         });
   }
 
+  private static void waitForKill() {
+    new CompletableFuture<Void>().join();
+  }
+
   private static void stopAt(Moment point) {
     if (moment == point) {
       System.out.println("STOP " + point);
-      new java.util.concurrent.CompletableFuture<Void>().join();
+      waitForKill();
     }
   }
 }
