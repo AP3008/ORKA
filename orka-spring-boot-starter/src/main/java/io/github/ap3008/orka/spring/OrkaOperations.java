@@ -89,6 +89,9 @@ public interface OrkaOperations {
    * why and when. It never runs again, not even in a replay. The key's next held event is due now,
    * as after {@link #retry}. If there is none, the hold is lifted.
    *
+   * <p>The event's contents are wiped once {@code orka.skipped-retention} has passed, 7 days by
+   * default. Only an application with an {@link OrderedRetry} listener does that.
+   *
    * <p>If the database fails during the call, the caller can't know whether the event is skipped.
    * Repeating the same call never skips another event: if the first one took effect, the second is
    * refused.

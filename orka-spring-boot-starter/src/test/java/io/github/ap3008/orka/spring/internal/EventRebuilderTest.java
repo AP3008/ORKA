@@ -54,7 +54,8 @@ class EventRebuilderTest {
         new ConcurrentMessageListenerContainer<>(
             (ConsumerFactory<String, String>) factory.getProxy(), settings);
     var store = new InMemoryHoldStore();
-    var listener = OrderedRetryListener.wrap(container, "handle", store);
+    var listener =
+        OrderedRetryListener.wrap(container, "handle", store, OrderedRetryListenerTest.RETRIES);
     var headers = new RecordHeaders();
     new RawBytesDeserializer<>(deserializer, false)
         .deserialize("payments", headers, ByteBuffer.wrap(new byte[] {'1'}));

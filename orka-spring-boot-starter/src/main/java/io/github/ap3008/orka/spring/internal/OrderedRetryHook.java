@@ -13,6 +13,7 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.core.MethodIntrospector;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotatedElementUtils;
@@ -36,6 +37,7 @@ final class OrderedRetryHook
 
   static final String BEAN_NAME = "orkaOrderedRetryHook";
 
+  private final ConfigurableBeanFactory beans;
   private final ObjectProvider<KafkaListenerEndpointRegistry> registries;
   private final ObjectProvider<RetryTopicConfiguration> retryTopics;
   private final ObjectProvider<OrkaDatabase> database;
@@ -46,10 +48,12 @@ final class OrderedRetryHook
   private final Map<Object, Method> unconnected = new ConcurrentHashMap<>();
 
   OrderedRetryHook(
+      ConfigurableBeanFactory beans,
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
       ObjectProvider<RetryTopicConfiguration> retryTopics,
       ObjectProvider<OrkaDatabase> database,
       ObjectProvider<WorkerLifecycle> workers) {
+    this.beans = beans;
     this.registries = registries;
     this.retryTopics = retryTopics;
     this.database = database;
@@ -122,9 +126,12 @@ final class OrderedRetryHook
       unconnected.remove(listener);
       UnsupportedSettings.checkContainer(method, container, registries, retryTopics);
       warnAboutInterceptor(method, container.getRecordInterceptor());
+      var settings = ListenerSettings.read(method, beans::resolveEmbeddedValue);
       var store = database.getObject().store();
-      var wrapped = OrderedRetryListener.wrap(container, UnsupportedSettings.name(method), store);
-      workers.getObject().add(() -> new RetryWorkers<>(container, wrapped, store));
+      var wrapped =
+          OrderedRetryListener.wrap(
+              container, UnsupportedSettings.name(method), store, settings.retries());
+      workers.getObject().add(() -> new RetryWorkers<>(container, wrapped, store, settings));
     };
   }
 

@@ -2,9 +2,11 @@ package io.github.ap3008.orka.spring.internal;
 
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.spring.OrkaOperations;
+import java.util.concurrent.Executors;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -28,17 +30,27 @@ class OrkaAutoConfiguration {
   @Bean(OrderedRetryHook.BEAN_NAME)
   @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
   static OrderedRetryHook orkaOrderedRetryHook(
+      ConfigurableBeanFactory beans,
       ObjectProvider<KafkaListenerEndpointRegistry> registries,
       ObjectProvider<RetryTopicConfiguration> retryTopics,
       ObjectProvider<OrkaDatabase> database,
       ObjectProvider<WorkerLifecycle> workers) {
-    return new OrderedRetryHook(registries, retryTopics, database, workers);
+    return new OrderedRetryHook(beans, registries, retryTopics, database, workers);
   }
 
   @Bean
   static WorkerLifecycle orkaInternalWorkerLifecycle(
-      ObjectProvider<KafkaListenerEndpointRegistry> registries) {
-    return new WorkerLifecycle(registries);
+      ObjectProvider<KafkaListenerEndpointRegistry> registries,
+      OrkaDatabase database,
+      OrkaProperties properties) {
+    return new WorkerLifecycle(
+        registries,
+        () ->
+            new SkippedCleanUp(
+                database.store(),
+                properties.skippedRetention(),
+                Executors.newSingleThreadScheduledExecutor(
+                    RetryWorkers.daemons("orka-clean-up-"))));
   }
 
   @Bean

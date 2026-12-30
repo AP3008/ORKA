@@ -1,6 +1,8 @@
 dependencies {
     api(project(":orka-core"))
     implementation(project(":orka-store-postgres"))
+    annotationProcessor(platform(libs.spring.boot.dependencies))
+    annotationProcessor(libs.spring.boot.configuration.processor)
     compileOnly(platform(libs.spring.boot.dependencies))
     compileOnly(libs.spring.boot.starter.jdbc)
     compileOnly(libs.spring.boot.starter.kafka)
@@ -20,4 +22,8 @@ dependencies {
     "integrationTestImplementation"(libs.kafka.clients)
     "integrationTestImplementation"(libs.spring.boot.starter.jackson)
     "integrationTestImplementation"(libs.testcontainers.kafka)
+}
+
+tasks.compileJava {
+    options.isIncremental = false
 }

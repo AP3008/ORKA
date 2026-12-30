@@ -14,6 +14,7 @@ class RetrySettingsTest {
 
   private static final Duration SECOND = Duration.ofSeconds(1);
   private static final Duration MINUTE = Duration.ofSeconds(60);
+  private static final Duration YEAR = Duration.ofDays(365);
 
   @Test
   void waitsDoubleUpToTheLongestOne() {
@@ -30,17 +31,11 @@ class RetrySettingsTest {
   }
 
   @Test
-  void defaultsWait1To60SecondsAndAllow100Attempts() {
-    assertWithin20Percent(1, RetrySettings.DEFAULTS.delayAfter(1));
-    assertWithin20Percent(60, RetrySettings.DEFAULTS.delayAfter(99));
-    assertNull(RetrySettings.DEFAULTS.delayAfter(100));
-  }
-
-  @Test
   void randomPartIsAtMost20PercentEitherWay() {
+    var settings = new RetrySettings(SECOND, MINUTE, 100, 10_000);
     var waits = new HashSet<Duration>();
     for (int i = 0; i < 10_000; i++) {
-      var wait = RetrySettings.DEFAULTS.delayAfter(7);
+      var wait = settings.delayAfter(7);
       assertWithin20Percent(60, wait);
       waits.add(wait);
     }
@@ -53,6 +48,20 @@ class RetrySettingsTest {
     assertEquals(
         Duration.ofSeconds(48),
         new RetrySettings(SECOND, MINUTE, 100, 10_000, () -> -1).delayAfter(7));
+  }
+
+  /**
+   * G3: a failure whose wait can't be computed could never be held, so its partition would stop.
+   */
+  @Test
+  void longestDelayIs365Days() {
+    assertEquals(YEAR, new RetrySettings(SECOND, YEAR, 100, 1, () -> 0).delayAfter(99));
+    assertRefused(
+        "maxDelay must be at most 365 days, but is PT8760H0.000000001S",
+        SECOND,
+        YEAR.plusNanos(1),
+        100,
+        1);
   }
 
   @Test

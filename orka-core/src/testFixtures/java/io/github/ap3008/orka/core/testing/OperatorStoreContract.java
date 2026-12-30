@@ -390,7 +390,7 @@ public abstract class OperatorStoreContract {
             "transfers",
             (partition, event) -> runs.add(run(samsEvent(event.position()), runs.size() + 1, true)),
             NEVER_WAITS,
-            RetrySettings.DEFAULTS);
+            new RetrySettings(Duration.ofNanos(1), Duration.ofNanos(1), 100, 10_000));
     assertTrue(worker.round());
     assertFalse(worker.round());
     assertEquals(List.of(1L, 2L, 3L), runs.stream().map(run -> run.event().number()).toList());

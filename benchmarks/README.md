@@ -97,6 +97,6 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 
 The generator, the app and ORKA's workers share one JVM, and Kafka and PostgreSQL run on the same machine. That is the same for every setup. PostgreSQL runs with `fsync` on, which Testcontainers would turn off.
 
-ORKA's own values, such as the retry delays, can't be set yet. They belong to the commit in the file.
+ORKA runs with its own default settings, such as the retry delays. They belong to the commit in the file.
 
 Results go to `benchmarks/results`, which git ignores.
