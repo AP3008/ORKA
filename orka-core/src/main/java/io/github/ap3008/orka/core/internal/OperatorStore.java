@@ -76,6 +76,19 @@ public interface OperatorStore {
       String group, String topic, boolean onlyNeedsAttention, @Nullable HeldKey after, int limit);
 
   /**
+   * How many keys of a group and topic are on hold.
+   *
+   * @param keys 1 or more
+   */
+  record HoldCount(String group, String topic, long keys) {}
+
+  /**
+   * Counts the held keys of every group and topic that has any, in no particular order. Never makes
+   * an owner or a worker wait.
+   */
+  List<HoldCount> countHolds();
+
+  /**
    * Makes a held key due now, also if it needs attention, and sets the attempts of its oldest held
    * event back to 0. The error of the last failure stays. A key that is already due keeps its place
    * among the due keys.
