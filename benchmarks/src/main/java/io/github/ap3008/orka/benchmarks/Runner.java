@@ -79,6 +79,7 @@ final class Runner {
    */
   static Map<String, String> applicationSettings(Setup setup, Settings settings) {
     var application = new TreeMap<String, String>();
+    application.put("logging.level.root", "OFF");
     application.put("demo.setup", setup.demoSetup);
     application.put("demo.partitions", "" + settings.partitions());
     application.put("demo.instance-id", "benchmark");

@@ -107,6 +107,25 @@ class SettingsTest {
   }
 
   @Test
+  void trialLeavesTimeForRecoveryAndMeasuresTheSameRanksInEverySetup() {
+    for (var setup : Setup.values()) {
+      var trial =
+          Benchmark.settings(
+              "trial",
+              setup,
+              false,
+              Map.of("firstFailingCustomer", "100", "failingCustomers", "2"));
+      assertEquals(60, trial.warmUpSeconds());
+      assertEquals(120, trial.measuredSeconds());
+      assertEquals(30, trial.failureStartSeconds());
+      assertEquals(setup == Setup.A ? 0 : 60, trial.failureSeconds());
+      assertEquals(List.of("customer-100", "customer-101"), trial.namesOfFailingCustomers());
+    }
+    assertRefused("firstFailingCustomer", "0", "rank");
+    assertRefused("firstFailingCustomer", "101", "100 customers");
+  }
+
+  @Test
   void anySettingCanBeChanged() {
     var changed = Settings.of("smoke").with(Map.of("failingCustomers", "10", "seed", "7"));
 
@@ -127,7 +146,7 @@ class SettingsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"smoke", "full"})
+  @ValueSource(strings = {"smoke", "trial", "full"})
   void aSearchHasShortStepsWithoutFailures(String size) {
     var search = Benchmark.settings(size, Setup.E, true, Map.of("eventsPerSecond", "800"));
 

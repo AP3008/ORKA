@@ -19,6 +19,10 @@ public final class Benchmark {
 
   /** The arguments are in {@code benchmarks/README.md}. */
   public static void main(String[] args) throws Exception {
+    if (args.length == 2 && args[0].equals("report")) {
+      Report.write(Path.of(args[1]));
+      return;
+    }
     var words = new ArrayList<>(List.of(args));
     var search = words.remove(FIND_MAXIMUM);
     if (words.size() < 2) {

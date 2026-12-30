@@ -13,8 +13,8 @@ import tools.jackson.databind.node.ObjectNode;
  * @param customers how many there are. Customer 1 gets the most events (see {@link Traffic}).
  * @param connectionPool the most database connections of the app
  * @param eventsPerSecond the load, or 0 if it still has to be chosen
- * @param failingCustomers how many customers fail, starting with the busiest. They are measured
- *     apart from the healthy ones, also if {@code failureSeconds} is 0.
+ * @param failingCustomers how many customers fail, starting at firstFailingCustomer. They are
+ *     measured apart from the healthy ones, also if {@code failureSeconds} is 0.
  * @param failureStartSeconds when they start to fail, counted from the end of the warm-up
  * @param failureSeconds how long they fail
  * @param failureDelaySeconds how long a run takes before it fails, 0 to fail at once
@@ -28,6 +28,7 @@ record Settings(
     int eventsPerSecond,
     int warmUpSeconds,
     int measuredSeconds,
+    int firstFailingCustomer,
     int failingCustomers,
     int failureStartSeconds,
     int failureSeconds,
@@ -39,7 +40,10 @@ record Settings(
     if (eventsPerSecond < 0) {
       throw new IllegalArgumentException("eventsPerSecond can't be negative.");
     }
-    if (failingCustomers > customers) {
+    if (firstFailingCustomer < 1 || failingCustomers < 0) {
+      throw new IllegalArgumentException("Use a positive rank and a nonnegative customer count.");
+    }
+    if (firstFailingCustomer - 1 > customers - failingCustomers) {
       throw new IllegalArgumentException("There are only " + customers + " customers.");
     }
     if (failingCustomers > 0 && failureStartSeconds + failureSeconds > measuredSeconds) {
@@ -63,7 +67,19 @@ record Settings(
                       "failureStartSeconds", "2",
                       "failureSeconds", "2",
                       "drainLimitSeconds", "60"));
-      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 60, 60, 0, 300, 1);
+      case "trial" ->
+          of("full")
+              .with(
+                  Map.of(
+                      "warmUpSeconds",
+                      "60",
+                      "measuredSeconds",
+                      "120",
+                      "failureStartSeconds",
+                      "30",
+                      "drainLimitSeconds",
+                      "120"));
+      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 1, 60, 60, 0, 300, 1);
       default -> throw new IllegalArgumentException("Unknown size: " + size);
     };
   }
@@ -91,6 +107,8 @@ record Settings(
   }
 
   List<String> namesOfFailingCustomers() {
-    return IntStream.rangeClosed(1, failingCustomers).mapToObj(i -> "customer-" + i).toList();
+    return IntStream.range(0, failingCustomers)
+        .mapToObj(i -> "customer-" + (firstFailingCustomer + i))
+        .toList();
   }
 }

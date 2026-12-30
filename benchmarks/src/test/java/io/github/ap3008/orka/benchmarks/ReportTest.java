@@ -1,0 +1,93 @@
+package io.github.ap3008.orka.benchmarks;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+class ReportTest {
+  @TempDir Path folder;
+
+  @Test
+  void healthyPercentilesAndBothGroupsCountsPerMillionExcludeWarmUp() throws Exception {
+    for (int rank : List.of(1, 100)) {
+      write(rank, 30);
+      write(rank, 10);
+      write(rank, 20);
+    }
+    Report.write(folder);
+    var table = Files.readString(folder.resolve("report.md"));
+    assertTrue(
+        table.contains(
+            "| C | 20 [10–30] | 40 [20–60] | 60 [30–90] | 100000 [100000–100000] | 200000 [200000–200000] | 0 [0–0] | 300000 [300000–300000] |"),
+        table);
+    assertTrue(Files.readString(folder.resolve("report.svg")).contains(">40</text>"));
+  }
+
+  @Test
+  void evenMedianAveragesTheTwoMiddleRunsAndRequiresBothRanks() throws Exception {
+    write(1, 10);
+    write(1, 15);
+    assertThrows(IllegalArgumentException.class, () -> Report.write(folder));
+    write(100, 10);
+    write(100, 15);
+    Report.write(folder);
+    assertTrue(
+        Files.readString(folder.resolve("report.md"))
+            .contains("| C | 12.5 [10–15] | 25 [20–30] |"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "commit,id,def",
+    "commit,uncommittedChanges,true",
+    "machine,cpu,other",
+    "root,size,full",
+    "settings,eventsPerSecond,1",
+    "settings,failureDelaySeconds,1"
+  })
+  void refusesMixedOrDirtyResults(String parent, String field, String value) throws Exception {
+    write(1, 10);
+    var file = write(100, 10);
+    var json = Result.JSON.readTree(file);
+    var node =
+        (tools.jackson.databind.node.ObjectNode) (parent.equals("root") ? json : json.get(parent));
+    node.put(field, value);
+    Result.JSON.writeValue(file, json);
+    assertThrows(IllegalArgumentException.class, () -> Report.write(folder));
+  }
+
+  private Path write(int rank, int delay) throws Exception {
+    var settings =
+        Settings.of("trial")
+            .with(Map.of("firstFailingCustomer", "" + rank, "eventsPerSecond", "100"));
+    var healthy =
+        new Group(
+            new Counts(7, 7, 0, 0, 1, 0, 0), new Delays((long) delay, 2L * delay, 3L * delay, ""));
+    var failing = new Group(new Counts(3, 2, 1, 0, 2, 2, 10), new Delays(500L, 600L, 700L, ""));
+    var outcome =
+        new Outcome(null, 0, false, new Counts(100, 100, 0, 0, 0, 0, 0), healthy, failing);
+    return new Result(
+            "trial",
+            Setup.C,
+            Instant.ofEpochSecond(rank * 100L + delay),
+            new Commit("abc", false),
+            new Machine("cpu", 2, 100, "os", "arch", 50, List.of()),
+            null,
+            settings,
+            new HalfOfMaximum("a.json", 200, 100),
+            Map.of(),
+            Map.of(),
+            outcome,
+            null)
+        .write(folder);
+  }
+}
