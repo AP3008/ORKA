@@ -4,6 +4,7 @@ import io.github.ap3008.orka.spring.OrkaDataSource;
 import io.github.ap3008.orka.store.postgres.internal.PostgresHoldStore;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
 import java.util.Objects;
 import javax.sql.DataSource;
@@ -60,16 +61,21 @@ final class OrkaDatabase {
    * @throws SQLException if the database failed, so that nobody knows
    */
   @Nullable PostgresHoldStore existingStore() throws SQLException {
+    DataSource dataSource;
     try {
-      var dataSource = withoutSpringsTransactions(findDataSource());
-      try (var connection = dataSource.getConnection()) {
-        checkVersion(connection);
-        readTables(connection);
-      }
-      return new PostgresHoldStore(dataSource);
+      dataSource = findDataSource();
     } catch (IllegalStateException e) {
-      LOG.debug(e, "This app has no database for ORKA");
+      LOG.debug(e, "This app has no DataSource for ORKA");
       return null;
+    }
+    dataSource = withoutSpringsTransactions(dataSource);
+    try (var connection = dataSource.getConnection()) {
+      if (!isSupported(connection.getMetaData())) {
+        LOG.debug("This app's database is not one that ORKA supports");
+        return null;
+      }
+      readTables(connection);
+      return new PostgresHoldStore(dataSource);
     } catch (SQLException e) {
       if (isMissingOrForbidden(e)) {
         LOG.debug(e, "This app's database has no ORKA tables that it may read");
@@ -149,13 +155,19 @@ final class OrkaDatabase {
 
   private static void checkVersion(Connection connection) throws SQLException {
     var database = connection.getMetaData();
-    var product = database.getDatabaseProductName();
-    int version = database.getDatabaseMajorVersion();
-    if (!product.equals("PostgreSQL") || version < OLDEST_VERSION) {
+    if (!isSupported(database)) {
       throw new IllegalStateException(
           "ORKA needs PostgreSQL %d or newer, but its DataSource connects to %s %d. To use another database, mark its DataSource with @OrkaDataSource."
-              .formatted(OLDEST_VERSION, product, version));
+              .formatted(
+                  OLDEST_VERSION,
+                  database.getDatabaseProductName(),
+                  database.getDatabaseMajorVersion()));
     }
+  }
+
+  private static boolean isSupported(DatabaseMetaData database) throws SQLException {
+    return database.getDatabaseProductName().equals("PostgreSQL")
+        && database.getDatabaseMajorVersion() >= OLDEST_VERSION;
   }
 
   /**

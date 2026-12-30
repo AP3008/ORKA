@@ -51,7 +51,7 @@ final class UncoveredHoldsWarning implements ApplicationListener<ApplicationRead
         new Thread(
             () -> {
               try {
-                look();
+                warnAboutUncoveredHolds();
               } catch (SQLException | RuntimeException e) {
                 if (!ready.isClosed()) {
                   LOG.warn(() ->
@@ -66,7 +66,7 @@ final class UncoveredHoldsWarning implements ApplicationListener<ApplicationRead
     thread.start();
   }
 
-  private void look() throws SQLException {
+  private void warnAboutUncoveredHolds() throws SQLException {
     var store = database.existingStore();
     if (store == null) {
       return;

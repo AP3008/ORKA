@@ -145,12 +145,18 @@ class StoreOperationsTest {
     var id = orka.list("payments", "transfers", false, null, 1).getFirst().id();
     assertRefused(() -> orka.skip(id, 2, "Ada", "bad data"), "not its key's oldest held event");
 
+    var partition = new GroupPartition("payments", "transfers", 0);
+    long epoch = store.raiseEpoch(partition);
+    store.takeOver(partition, epoch, 0);
+    assertRefused(() -> orka.skip(id, 1, "Ada", "bad data"), "replaying");
+    store.endReplay(partition, epoch);
+
     orka.retry(id);
     store.claim("payments", "transfers", Duration.ofHours(1));
     assertRefused(() -> orka.retry(id), "right now");
     assertRefused(() -> orka.skip(id, 1, "Ada", "bad data"), "right now");
 
-    store.finish(new GroupPartition("payments", "transfers", 0), 1);
+    store.finish(partition, 1);
     assertRefused(() -> orka.retry(id), "not on hold");
     assertRefused(() -> orka.skip(id, 1, "Ada", "bad data"), "not on hold");
   }

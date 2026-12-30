@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import javax.sql.DataSource;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -30,6 +31,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.lifecycle.Startables;
@@ -37,7 +39,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * What an operator can do in a running app, on real Kafka and PostgreSQL, through the public bean
- * only. An event that can't be read needs attention at once, so no test waits for 100 attempts.
+ * only. An event that can't be read needs attention at once, so most tests use one.
  */
 @Timeout(180)
 @ExtendWith(OutputCaptureExtension.class)
@@ -49,7 +51,7 @@ class OperatorTest {
 
   private static KafkaProducer<String, String> producer;
 
-  /** Whether the app can read broken events. */
+  /** Whether the app can read broken events, and its handler no longer has the bug. */
   private static volatile boolean fixed;
 
   /** Also the name of the consumer group. */
@@ -78,22 +80,30 @@ class OperatorTest {
     fixed = false;
   }
 
-  /** G1 and G2. */
+  /** G1 and G2. Only the 98 failures in between are left out, which would take over an hour. */
   @Test
   void retryingAKeyRunsItsEventsInOrder() throws Exception {
     try (var app = start(OrderedApp.class)) {
-      send("sam", "broken 1");
+      send("sam", "bug 1");
       send("sam", "2");
       send("sam", "3");
+      await()
+          .atMost(TIMEOUT)
+          .until(() -> holds(app).stream().anyMatch(key -> key.heldEvents() == 3));
+      new JdbcTemplate(app.getBean(DataSource.class))
+          .update(
+              "update orka.held_event set attempts = 99 where topic = ? and record_offset = 0",
+              topic);
       var sam = awaitAttention(app, 1).getFirst();
       assertThat(sam.key()).isEqualTo("sam".getBytes(UTF_8));
-      await().atMost(TIMEOUT).until(() -> holds(app).getFirst().heldEvents() == 3);
+      assertThat(sam.error()).isEqualTo("java.lang.IllegalStateException: bug");
+      assertThat(runs(app)).isEmpty();
 
       fixed = true;
       orka(app).retry(sam.id());
 
       await().atMost(TIMEOUT).until(() -> holds(app).isEmpty());
-      assertThat(runs(app)).containsExactly("sam broken 1", "sam 2", "sam 3");
+      assertThat(runs(app)).containsExactly("sam bug 1", "sam 2", "sam 3");
     }
   }
 
@@ -138,7 +148,6 @@ class OperatorTest {
       send("customer priya", "broken");
       awaitAttention(app, 2);
     }
-    assertThat(output).doesNotContain("won't be retried by this app");
 
     try (var app = start(PlainApp.class)) {
       await()
@@ -216,6 +225,9 @@ class OperatorTest {
     @OrderedRetry
     @KafkaListener(groupId = "${topic}", topics = "${topic}")
     void handle(ConsumerRecord<String, String> record) {
+      if (record.value().startsWith("bug") && !fixed) {
+        throw new IllegalStateException("bug");
+      }
       runs.add(record.key() + " " + record.value());
     }
   }

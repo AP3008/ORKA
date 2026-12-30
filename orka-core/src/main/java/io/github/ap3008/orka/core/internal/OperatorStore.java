@@ -69,7 +69,7 @@ public interface OperatorStore {
    *
    * @param onlyNeedsAttention leaves out the keys that ORKA still retries on its own
    * @param after the last key of the page before, even if it is no longer on hold; or null for the
-   *     first page
+   *     first page. Only its partition and key hash count
    * @param limit the most keys to return, 1 or more; if there are fewer, this is the last page
    */
   List<HeldKey> list(

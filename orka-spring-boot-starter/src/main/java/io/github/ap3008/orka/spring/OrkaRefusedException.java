@@ -9,8 +9,7 @@ public final class OrkaRefusedException extends RuntimeException {
   private static final long serialVersionUID = 1L;
 
   /**
-   * ORKA creates this itself. The constructor is public for tests with a fake {@link
-   * OrkaOperations}.
+   * For ORKA itself, and for tests with a fake {@link OrkaOperations}.
    *
    * @param message says what was refused and why, without any customer data
    */

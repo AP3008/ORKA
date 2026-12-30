@@ -11,7 +11,6 @@ import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.store.postgres.internal.PostgresHoldStore;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
@@ -20,6 +19,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
 import org.mockito.Answers;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -31,7 +32,6 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.kafka.annotation.KafkaListener;
 
 /** G4. Starts small apps without a Kafka on a database that may have held events in it. */
@@ -40,6 +40,10 @@ import org.springframework.kafka.annotation.KafkaListener;
 class UncoveredHoldsWarningTest {
 
   private static final String LOGGER = UncoveredHoldsWarning.class.getName();
+
+  /** A DataSource that chooses between databases throws the second one if it has no choice. */
+  static final List<Exception> FAILURES =
+      List.of(new SQLException("secret", "08001"), new IllegalStateException("secret"));
 
   private final ApplicationContextRunner withoutDataSource =
       new ApplicationContextRunner()
@@ -102,26 +106,17 @@ class UncoveredHoldsWarningTest {
   }
 
   /** The startup thread doesn't wait for the database either. */
-  @Test
-  void warnsOnceIfTheDatabaseFailsAndTheAppRunsOn(CapturedOutput output) {
+  @ParameterizedTest
+  @FieldSource("FAILURES")
+  void warnsOnceIfTheDatabaseFailsAndTheAppRunsOn(Exception failure, CapturedOutput output)
+      throws SQLException {
     var release = new CountDownLatch(1);
-    var broken =
-        new AbstractDataSource() {
-          @Override
-          public Connection getConnection() throws SQLException {
-            try {
-              release.await();
-            } catch (InterruptedException e) {
-              throw new AssertionError(e);
-            }
-            throw new SQLException("secret", "08001");
-          }
-
-          @Override
-          public Connection getConnection(String user, String password) {
-            throw new AssertionError();
-          }
-        };
+    var broken = mock(DataSource.class);
+    when(broken.getConnection())
+        .thenAnswer(call -> {
+          release.await();
+          throw failure;
+        });
 
     withoutDataSource
         .withBean(DataSource.class, () -> broken)
@@ -135,7 +130,7 @@ class UncoveredHoldsWarningTest {
     assertThat(output.getOut().lines().filter(line -> line.contains(LOGGER)))
         .singleElement()
         .asString()
-        .contains("WARN", "could not look", "java.sql.SQLException");
+        .contains("WARN", "could not look", failure.getClass().getName());
     assertThat(output).doesNotContain("secret");
   }
 
