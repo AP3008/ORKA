@@ -15,6 +15,29 @@ plugins {
 
 val catalog = libs
 
+val checkTestPostgres = tasks.register("checkTestPostgres") {
+    description = "Checks that tests create PostgreSQL containers only through TestVersions."
+    group = "verification"
+    val testVersions = file("orka-core/src/testFixtures/java/io/github/ap3008/orka/core/testing/TestVersions.java")
+    val testSources = files(subprojects.map { fileTree(it.file("src")) { include("**/*.java"); exclude("main/**") } })
+    doLast {
+        val creation = Regex("""\b(new|extends)\s+[\w.]*PostgreSQLContainer\b|\bPostgreSQLContainer\s*(<.*>)?\s*::\s*new\b|"postgres:""")
+        listOf(
+            "new PostgreSQLContainer(image)",
+            "new org.testcontainers.containers.PostgreSQLContainer<>(image)",
+            "class Database extends PostgreSQLContainer {",
+            "PostgreSQLContainer::new",
+            "new GenericContainer<>(\"postgres:18\")",
+        ).forEach { check(creation.containsMatchIn(it)) { "checkTestPostgres no longer finds: $it" } }
+        val creators = testSources.filter { creation.containsMatchIn(it.readText()) }.files
+        check(testVersions in creators) { "checkTestPostgres no longer finds the container in $testVersions" }
+        val wrong = creators - testVersions
+        check(wrong.isEmpty()) {
+            "Use TestVersions.postgres() instead of creating a PostgreSQL container in:\n" + wrong.joinToString("\n")
+        }
+    }
+}
+
 subprojects {
     apply(plugin = "java-library")
     apply(plugin = "net.ltgt.errorprone")
@@ -38,6 +61,10 @@ subprojects {
         "testImplementation"(platform(catalog.spring.boot.dependencies))
         "testImplementation"(catalog.junit.jupiter)
         "testRuntimeOnly"(catalog.junit.platform.launcher)
+    }
+
+    tasks.named("check") {
+        dependsOn(checkTestPostgres)
     }
 
     tasks.withType<JavaCompile>().configureEach {
