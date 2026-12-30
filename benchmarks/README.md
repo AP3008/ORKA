@@ -44,7 +44,15 @@ Failures come in two kinds: at once, or after a run of 1 second with `failureDel
 
 ## How each setup is set
 
-Every setup gets the same events at the same times, handler, database, partitions and `consumerThreads`, and every one but `A` the same failures. They differ only in the values below. Those are under `application` in the result file, and the app has no other source for them.
+Every setup gets the same events at the same times, handler, database, partitions and `consumerThreads`, and every one but `A` the same failures. They differ only in how they retry. The values that `B-growing`, `B-fixed` and `D` use are under `application` in the result file, and the app has no other source for them. For ORKA's own values, see the end of this page.
+
+These differ from the defaults for every setup:
+
+| Setting | Value | Default | Reason |
+|---|---|---|---|
+| `spring.kafka.listener.concurrency` | `consumerThreads` | 1 | One thread per partition |
+| `spring.datasource.hikari.maximum-pool-size` | `connectionPool`, 20 | 10 | More than the 12 consumer threads of `full`, so that they don't wait for a connection. In `D`, more threads than that share it. |
+| `spring.kafka.consumer.auto-offset-reset` | `earliest` | `latest` | No event is missed if it is sent before a consumer has a position |
 
 ORKA waits 1 s after the first failure, then doubles the wait up to 60 s, and makes every wait up to 20% shorter or longer at random. Spring has no random part here: its blocking retry could have one, but its retry topics fix their waits when the app starts, so both go without.
 
@@ -79,10 +87,10 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 - **Delay** runs from the time an event was *scheduled* to be sent, to the end of its first successful run. The schedule is fixed at the start, so a stall can't hide its own cost by holding up the generator.
 - Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
 - Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail. The same customers form the group in `A`, so its healthy customers are the same ones.
-- `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so.
+- `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so. If `failedSends` isn't 0, the runner can't be sure of it, waits until it gives up, and counts them as `unfinished`.
 - `unfinished` events hadn't succeeded when the runner gave up. They may be lost or only slow, and in `D` and `E` the runner can't tell which. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
 - The delay of `dropped` and `unfinished` events is **missing** from the histogram. Never quote a delay without those two counts.
-- `outOfOrder` events finished their first run, successful or not, before an earlier event of the same customer had succeeded. Earlier events that never succeeded are left out of this, or one dropped event would put all later ones of its customer out of order. So the count can be lower than the number of times ORKA's guarantee of order per key is broken: that guarantee doesn't allow a drop either.
+- `outOfOrder` events started their first run, successful or not, before an earlier event of the same customer had succeeded. Earlier events that never succeeded are left out of this, or one dropped event would put all later ones of its customer out of order. So the count can be lower than the number of times ORKA's guarantee of order per key is broken: that guarantee doesn't allow a drop either.
 - `repeats` are successful runs of an event that had already succeeded. They don't change its delay. The run ends once nothing is unfinished, so later repeats aren't counted.
 - `generatorBehindMicros` is how late the events were really sent. If it is large, the setup didn't get the planned load.
 - The histograms are in HdrHistogram's compressed encoding, as Base64, so several files can be added up.

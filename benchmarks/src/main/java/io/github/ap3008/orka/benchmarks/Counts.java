@@ -11,8 +11,8 @@ package io.github.ap3008.orka.benchmarks;
  *     Their delay is missing from the histogram too.
  * @param repeats successful runs of events that had already succeeded. The run ends once no event
  *     is unfinished, so a repeat after that isn't counted.
- * @param outOfOrder how many finished their first run, successful or not, before an earlier event
- *     of their customer had its first successful run. An earlier event that never succeeded doesn't
+ * @param outOfOrder how many started their first run, successful or not, before an earlier event of
+ *     their customer had its first successful run. An earlier event that never succeeded doesn't
  *     count here, because it is already in {@code dropped} or {@code unfinished}.
  * @param failedRuns runs that failed
  */

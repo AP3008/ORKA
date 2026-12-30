@@ -64,7 +64,7 @@ class MeasurementTest {
 
   @Test
   void warmUpEventsAreCountedButNotInTheHistogram() throws Exception {
-    handle(event("priya", 1), START.minusNanos(1), Duration.ofMinutes(1));
+    handle(event("alex", 1), START.minusNanos(1), Duration.ofMinutes(1));
     handle(event("priya", 2), START, Duration.ofMillis(5));
 
     var outcome = measurement.outcome(false);
@@ -137,6 +137,17 @@ class MeasurementTest {
     var outcome = measurement.outcome(false);
     assertEquals(2, outcome.failing().counts().outOfOrder());
     assertEquals(0, outcome.healthy().counts().outOfOrder());
+  }
+
+  /** G2. Event 2 starts before event 1 succeeds and ends after it, and event 3 starts later. */
+  @Test
+  void eventThatStartsBeforeAnEarlierOneSucceedsIsOutOfOrder() {
+    finish(event("sam", 1), START, START.plusMillis(10), false);
+    finish(event("sam", 1), START, START.plusMillis(50), true);
+    run(event("sam", 2), START, START.plusMillis(20), START.plusMillis(60), false);
+    run(event("sam", 3), START, START.plusMillis(60), START.plusMillis(70), true);
+
+    assertEquals(1, measurement.outcome(false).failing().counts().outOfOrder());
   }
 
   @Test
@@ -217,6 +228,11 @@ class MeasurementTest {
   }
 
   private void finish(PaymentEvent event, Instant scheduled, Instant finish, boolean succeeded) {
+    run(event, scheduled, finish, finish, succeeded);
+  }
+
+  private void run(
+      PaymentEvent event, Instant scheduled, Instant start, Instant finish, boolean succeeded) {
     measurement.add(
         new HandlerRun(
             event.customer(),
@@ -226,7 +242,7 @@ class MeasurementTest {
             0,
             "test",
             scheduled,
-            finish,
+            start,
             finish,
             succeeded));
   }

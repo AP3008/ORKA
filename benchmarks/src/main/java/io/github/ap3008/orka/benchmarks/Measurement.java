@@ -18,6 +18,10 @@ import org.HdrHistogram.Histogram;
  * <p>It keeps three bits per event instead of the event, because millions of objects in the
  * measured process would cause garbage collection pauses that are measured too.
  *
+ * <p>An event is out of order if an earlier one of its customer succeeds after its own first run
+ * started. If that first run ends later still, the customer's last success is enough to see it: all
+ * first runs come from one partition, so no later event can have succeeded in the meantime.
+ *
  * <p>Delays are read from the system clock. If that is set back during a run, a delay can't get
  * shorter than zero.
  */
@@ -54,8 +58,10 @@ final class Measurement extends RunLog {
   private static final class Customer {
     final BitSet handled = new BitSet();
     final BitSet ran = new BitSet();
-    final BitSet ranInOrder = new BitSet();
+    final BitSet notOvertaken = new BitSet();
     long lastOfWarmUp;
+    long lastHandled;
+    Instant lastHandledAt = Instant.MIN;
   }
 
   private final Set<String> failingCustomers;
@@ -97,7 +103,11 @@ final class Measurement extends RunLog {
     var number = Math.toIntExact(run.sequenceNumber());
     if (!customer.ran.get(number)) {
       customer.ran.set(number);
-      customer.ranInOrder.set(number);
+      if (customer.lastHandled < number && run.startTime().isBefore(customer.lastHandledAt)) {
+        tally.outOfOrder++;
+      } else {
+        customer.notOvertaken.set(number);
+      }
     }
     if (!run.succeeded()) {
       tally.failedRuns++;
@@ -108,11 +118,13 @@ final class Measurement extends RunLog {
       return;
     }
     customer.handled.set(number);
+    customer.lastHandled = number;
+    customer.lastHandledAt = run.finishTime();
     tally.handled++;
     tally.delays.recordValue(micros(run.scheduledSendTime(), run.finishTime()));
-    var later = customer.ranInOrder;
-    for (int i = later.nextSetBit(number + 1); i >= 0; i = later.nextSetBit(i + 1)) {
-      later.clear(i);
+    var ran = customer.notOvertaken;
+    for (int i = ran.nextSetBit(number + 1); i >= 0; i = ran.nextSetBit(i + 1)) {
+      ran.clear(i);
       (i <= customer.lastOfWarmUp ? warmUp : group(run.customer())).outOfOrder++;
     }
   }
