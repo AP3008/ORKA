@@ -8,6 +8,7 @@ import io.github.ap3008.orka.core.testing.OrderChecker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
 import io.github.ap3008.orka.core.testing.OrderChecker.Report;
 import io.github.ap3008.orka.core.testing.OrderChecker.Run;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +26,8 @@ class SafeguardTest {
   private static final GroupPartition PARTITION = new GroupPartition("payments", "transfers", 0);
   private static final List<Event> ARRIVALS =
       List.of(new Event("sam", 0), new Event("sam", 1), new Event("sam", 2), new Event("sam", 3));
+  private static final RetrySettings SETTINGS =
+      new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100, 10_000);
   private static final Report CLEAN = new Report(List.of(), 0, 0);
 
   private final InMemoryHoldStore memory = new InMemoryHoldStore();
@@ -63,12 +66,7 @@ class SafeguardTest {
     var store = new InterceptedStore(memory);
     var owner =
         PartitionOwner.takeOver(
-            store,
-            PARTITION,
-            () -> 0,
-            this::saveProgress,
-            RetrySettings.DEFAULTS,
-            (full, held) -> {});
+            store, PARTITION, () -> 0, this::saveProgress, SETTINGS, (full, held) -> {});
     store.after = SafeguardTest::loseTheAnswer;
     assertThrows(FallbackException.class, () -> deliver(owner, 1));
 
@@ -90,7 +88,7 @@ class SafeguardTest {
   private Report crashAfterStoring(InterceptedStore store, LongConsumer saveProgress) {
     var owner =
         PartitionOwner.takeOver(
-            store, PARTITION, () -> 0, saveProgress, RetrySettings.DEFAULTS, (full, held) -> {});
+            store, PARTITION, () -> 0, saveProgress, SETTINGS, (full, held) -> {});
     store.after = SafeguardTest::crash;
     assertThrows(Crash.class, () -> deliver(owner, 2));
 
@@ -99,12 +97,7 @@ class SafeguardTest {
     store.after = () -> {};
     deliver(
         PartitionOwner.takeOver(
-            store,
-            PARTITION,
-            () -> progress,
-            this::saveProgress,
-            RetrySettings.DEFAULTS,
-            (full, held) -> {}),
+            store, PARTITION, () -> progress, this::saveProgress, SETTINGS, (full, held) -> {}),
         -1);
     return OrderChecker.check(ARRIVALS, history, Map.of(), Set.of());
   }

@@ -5,7 +5,6 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.RawEvent;
-import io.github.ap3008.orka.core.internal.RetrySettings;
 import io.github.ap3008.orka.core.internal.Timing;
 import io.github.ap3008.orka.core.internal.Worker;
 import java.time.Duration;
@@ -31,12 +30,12 @@ import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 final class RetryWorkers<K, V> implements Timing {
 
   private static final LogAccessor LOG = new LogAccessor(LogFactory.getLog(RetryWorkers.class));
-  private static final int WORKERS = 4;
   private static final Duration CHECK_EVERY = Duration.ofSeconds(1);
 
   private final AbstractMessageListenerContainer<K, V> container;
   private final OrderedRetryListener<K, V> listener;
   private final LeaseStore store;
+  private final ListenerSettings settings;
   private final String group;
   private final List<String> topics;
   private final CountDownLatch stopped = new CountDownLatch(1);
@@ -49,23 +48,28 @@ final class RetryWorkers<K, V> implements Timing {
   RetryWorkers(
       AbstractMessageListenerContainer<K, V> container,
       OrderedRetryListener<K, V> listener,
-      LeaseStore store) {
+      LeaseStore store,
+      ListenerSettings settings) {
     this.container = container;
     this.listener = listener;
     this.store = store;
+    this.settings = settings;
     this.group = Objects.requireNonNull(container.getGroupId());
     this.topics = List.of(Objects.requireNonNull(container.getContainerProperties().getTopics()));
 
     renewals =
         new ScheduledThreadPoolExecutor(
-            WORKERS, daemons("orka-" + container.getListenerId() + "-lease-"));
+            settings.workers(), daemons("orka-" + container.getListenerId() + "-lease-"));
     renewals.setRemoveOnCancelPolicy(true);
     var factory = daemons("orka-" + container.getListenerId() + "-worker-");
-    threads = IntStream.range(0, WORKERS).mapToObj(i -> factory.newThread(this::work)).toList();
+    threads =
+        IntStream.range(0, settings.workers())
+            .mapToObj(i -> factory.newThread(this::work))
+            .toList();
     threads.forEach(Thread::start);
   }
 
-  private static CustomizableThreadFactory daemons(String prefix) {
+  static CustomizableThreadFactory daemons(String prefix) {
     var factory = new CustomizableThreadFactory(prefix);
     factory.setDaemon(true);
     return factory;
@@ -115,7 +119,7 @@ final class RetryWorkers<K, V> implements Timing {
                       topic,
                       (partition, event) -> handle(events, partition, event),
                       this,
-                      RetrySettings.DEFAULTS))
+                      settings.retries()))
               .toList();
       while (stopped.getCount() > 0) {
         boolean found = false;

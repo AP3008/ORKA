@@ -19,7 +19,9 @@ import io.github.ap3008.orka.core.internal.FallbackException;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.RetrySettings;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +53,8 @@ import org.springframework.kafka.listener.ContainerProperties;
 class OrderedRetryListenerTest {
 
   private static final TopicPartition PARTITION = new TopicPartition("payments", 0);
+  static final RetrySettings RETRIES =
+      new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100, 10_000);
 
   private final AtomicInteger handled = new AtomicInteger();
   private final Consumer<?, ?> consumer = mock();
@@ -193,7 +197,7 @@ class OrderedRetryListenerTest {
             (record, acknowledgment, consumer) -> handled.incrementAndGet());
     var factory = new DefaultKafkaConsumerFactory<Long, Long>(Map.of());
     var container = new ConcurrentMessageListenerContainer<>(factory, settings);
-    OrderedRetryListener.wrap(container, "handle", store);
+    OrderedRetryListener.wrap(container, "handle", store, RETRIES);
     return (AcknowledgingConsumerAwareMessageListener<Long, Long>)
         container.getContainerProperties().getMessageListener();
   }

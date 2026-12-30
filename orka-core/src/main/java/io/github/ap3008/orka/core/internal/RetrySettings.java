@@ -11,13 +11,8 @@ import org.jspecify.annotations.Nullable;
  */
 public final class RetrySettings {
 
-  /**
-   * 1 s, doubling up to 60 s, and 100 attempts: about 94 minutes. 10,000 held events per partition.
-   */
-  public static final RetrySettings DEFAULTS =
-      new RetrySettings(Duration.ofSeconds(1), Duration.ofSeconds(60), 100, 10_000);
-
   private static final double RANDOM_PART = 0.2;
+  private static final Duration LONGEST_DELAY = Duration.ofDays(365);
 
   private final Duration initialDelay;
   private final Duration maxDelay;
@@ -28,6 +23,7 @@ public final class RetrySettings {
   /**
    * @param initialDelay the wait after an event's first failure, above 0
    * @param maxDelay the longest wait before the random part is added, at least {@code initialDelay}
+   *     and at most 365 days, because a wait of centuries can't be computed or stored
    * @param maxAttempts how many failures of one event are recorded before its key needs attention,
    *     counting its first run; 1 or more
    * @param maxHeldPerPartition how many events one partition may hold (ADR 0010); 1 or more
@@ -60,6 +56,9 @@ public final class RetrySettings {
     if (maxDelay.compareTo(initialDelay) < 0) {
       throw new IllegalArgumentException(
           "maxDelay must be at least initialDelay (" + initialDelay + "), but is " + maxDelay);
+    }
+    if (maxDelay.compareTo(LONGEST_DELAY) > 0) {
+      throw new IllegalArgumentException("maxDelay must be at most 365 days, but is " + maxDelay);
     }
     if (maxAttempts < 1) {
       throw new IllegalArgumentException("maxAttempts must be 1 or more, but is " + maxAttempts);

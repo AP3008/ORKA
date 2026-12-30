@@ -179,7 +179,8 @@ class ConversionFailureTest {
     var container = container(listener);
     var spring = container.getContainerProperties().getMessageListener();
     try {
-      OrderedRetryListener.wrap(container, listener, store).onMessage(event(value), null, consumer);
+      OrderedRetryListener.wrap(container, listener, store, OrderedRetryListenerTest.RETRIES)
+          .onMessage(event(value), null, consumer);
     } finally {
       container.getContainerProperties().setMessageListener(spring);
     }

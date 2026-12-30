@@ -49,14 +49,19 @@ final class OrderedRetryListener<K, V>
 
   private final HoldStore store;
   private final String group;
+  private final RetrySettings retries;
   private final ThreadLocal<Map<TopicPartition, PartitionOwner>> owners =
       ThreadLocal.withInitial(HashMap::new);
 
   private OrderedRetryListener(
-      AcknowledgingConsumerAwareMessageListener<K, V> delegate, HoldStore store, String group) {
+      AcknowledgingConsumerAwareMessageListener<K, V> delegate,
+      HoldStore store,
+      String group,
+      RetrySettings retries) {
     super(delegate);
     this.store = store;
     this.group = group;
+    this.retries = retries;
   }
 
   /**
@@ -70,14 +75,18 @@ final class OrderedRetryListener<K, V>
    */
   @SuppressWarnings("unchecked")
   static <K, V> OrderedRetryListener<K, V> wrap(
-      AbstractMessageListenerContainer<K, V> container, String method, HoldStore store) {
+      AbstractMessageListenerContainer<K, V> container,
+      String method,
+      HoldStore store,
+      RetrySettings retries) {
     var settings = container.getContainerProperties();
     var listener =
         new OrderedRetryListener<>(
             (AcknowledgingConsumerAwareMessageListener<K, V>)
                 Objects.requireNonNull(settings.getMessageListener()),
             store,
-            Objects.requireNonNull(container.getGroupId()));
+            Objects.requireNonNull(container.getGroupId()),
+            retries);
     container.setupMessageListener(listener);
     var consumerProperties = (Properties) settings.getKafkaConsumerProperties().clone();
     consumerProperties.setProperty(ConsumerFactoryDecorator.MARKER, method);
@@ -129,7 +138,7 @@ final class OrderedRetryListener<K, V>
         new GroupPartition(group, partition.topic(), partition.partition()),
         () -> savedProgress(partition, first, consumer),
         position -> saveProgress(partition, position, consumer),
-        RetrySettings.DEFAULTS,
+        retries,
         (almostFull, heldEvents) -> {});
   }
 

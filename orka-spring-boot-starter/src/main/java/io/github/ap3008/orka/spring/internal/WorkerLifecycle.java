@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
@@ -12,7 +13,7 @@ import org.springframework.kafka.listener.AbstractMessageListenerContainer;
 /**
  * Starts the {@link RetryWorkers} of every listener with the application. Stops them together with
  * the listeners, so that one wait never adds to the other, and before the beans that a handler may
- * need are gone.
+ * need are gone. The {@link SkippedCleanUp} runs beside them, once for all listeners.
  */
 final class WorkerLifecycle implements SmartLifecycle {
 
@@ -25,12 +26,21 @@ final class WorkerLifecycle implements SmartLifecycle {
   private static final Duration GIVE_UP_WITHIN = Duration.ofMillis(500);
 
   private final ObjectProvider<KafkaListenerEndpointRegistry> registries;
+  private final Supplier<SkippedCleanUp> cleanUpStarter;
   private final List<Supplier<RetryWorkers<?, ?>>> starters = new ArrayList<>();
   private final List<RetryWorkers<?, ?>> started = new ArrayList<>();
+  private @Nullable SkippedCleanUp cleanUp;
   private volatile boolean running;
 
-  WorkerLifecycle(ObjectProvider<KafkaListenerEndpointRegistry> registries) {
+  /**
+   * @param cleanUpStarter starts the clean-up; not called in an application without a listener that
+   *     was added, which may have no database
+   */
+  WorkerLifecycle(
+      ObjectProvider<KafkaListenerEndpointRegistry> registries,
+      Supplier<SkippedCleanUp> cleanUpStarter) {
     this.registries = registries;
+    this.cleanUpStarter = cleanUpStarter;
   }
 
   /**
@@ -41,13 +51,20 @@ final class WorkerLifecycle implements SmartLifecycle {
   synchronized void add(Supplier<RetryWorkers<?, ?>> starter) {
     starters.add(starter);
     if (running) {
-      started.add(starter.get());
+      start(starter);
+    }
+  }
+
+  private void start(Supplier<RetryWorkers<?, ?>> starter) {
+    started.add(starter.get());
+    if (cleanUp == null) {
+      cleanUp = cleanUpStarter.get();
     }
   }
 
   @Override
   public synchronized void start() {
-    starters.forEach(starter -> started.add(starter.get()));
+    starters.forEach(this::start);
     running = true;
   }
 
@@ -76,6 +93,10 @@ final class WorkerLifecycle implements SmartLifecycle {
   }
 
   private synchronized void finish() {
+    if (cleanUp != null) {
+      cleanUp.stop();
+      cleanUp = null;
+    }
     started.forEach(RetryWorkers::stop);
     awaitEnd(FINISH_WITHIN);
     started.forEach(RetryWorkers::giveUp);
