@@ -21,11 +21,26 @@ One run sends generated traffic to one setup and writes one JSON file with every
 | Size | Customers | Partitions | Warm-up | Measured |
 |---|---|---|---|---|
 | `smoke` | 100 | 3 | 2 s | 8 s |
+| `trial` | 10,000 | 12 | 1 min | 2 min |
 | `full` | 10,000 | 12 | 2 min | 5 min |
+
+## Comparing delay and order (B1 and B2)
+
+Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 120 seconds to drain.
+
+On a dedicated benchmark machine, from the repository root with a clean checkout and empty `benchmarks/results`, run five rounds with the full timings (failure starts 60 seconds into measurement). Archive the results outside the checkout before changing the failure delay and running again.
+
+```sh
+bash benchmarks/compare.sh full 0 A B-growing B-fixed C D E
+```
+
+The artifact has the search under `search` and the individual runs, Markdown and SVG under `comparison`. Regenerate both reports from just that directory with `./gradlew :benchmarks:run --args='report results/comparison'` after placing it under `benchmarks/results`.
+
+For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
 
 ## Choosing the load
 
-`full` has no load of its own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
+`trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
 
 ```sh
 ./gradlew :benchmarks:run --args='find-maximum full A'
@@ -86,7 +101,7 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 
 - **Delay** runs from the time an event was *scheduled* to be sent, to the end of its first successful run. The schedule is fixed at the start, so a stall can't hide its own cost by holding up the generator.
 - Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
-- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail. The same customers form the group in `A`, so its healthy customers are the same ones.
+- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The first failing customer is rank `firstFailingCustomer` (default 1, the busiest), followed by consecutive ranks. The same customers form the group in `A`, so its healthy customers are the same ones.
 - `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so. If `failedSends` isn't 0, the runner can't be sure of it, waits until it gives up, and counts them as `unfinished`.
 - `unfinished` events hadn't succeeded when the runner gave up. They may be lost or only slow, and in `D` and `E` the runner can't tell which. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
 - The delay of `dropped` and `unfinished` events is **missing** from the histogram. Never quote a delay without those two counts.

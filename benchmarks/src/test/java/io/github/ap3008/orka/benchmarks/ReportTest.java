@@ -45,6 +45,17 @@ class ReportTest {
             .contains("| C | 12.5 [10–15] | 25 [20–30] |"));
   }
 
+  @Test
+  void refusesAComparisonThatNeverExercisedTheFailure() throws Exception {
+    write(1, 10);
+    var file = write(100, 10);
+    var json = Result.JSON.readTree(file);
+    ((tools.jackson.databind.node.ObjectNode) json.at("/outcome/failing/counts"))
+        .put("failedRuns", 0);
+    Result.JSON.writeValue(file, json);
+    assertThrows(IllegalArgumentException.class, () -> Report.write(folder));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "commit,id,def",

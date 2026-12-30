@@ -43,12 +43,12 @@ jobs:
       - shell: bash
         env:
           SCENARIO: ${{ inputs.scenario || 'B1-B2' }}
-          SETUPS: ${{ inputs.setups || 'A E' }}
+          SETUPS: ${{ inputs.setups || 'A B-growing B-fixed C D E' }}
           FAILURE: ${{ inputs.failure || '0' }}
         run: |
           [[ "$SCENARIO" == B1-B2 ]]
           read -ra setups <<< "$SETUPS"
-          bash benchmarks/compare.sh smoke "$FAILURE" "${setups[@]}"
+          bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
           sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

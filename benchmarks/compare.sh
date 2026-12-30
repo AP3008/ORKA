@@ -3,7 +3,6 @@ set -euo pipefail
 case "$1" in
   trial) rounds=3 ;;
   full) rounds=5 ;;
-  smoke) rounds=1 ;;
   *) exit 1 ;;
 esac
 size=$1
@@ -26,15 +25,10 @@ if compgen -G "benchmarks/results/*.json" >/dev/null; then
   echo "Move earlier result files out of benchmarks/results first." >&2
   exit 1
 fi
-cd benchmarks
-mkdir -p results
-mkdir results/search results/comparison
-cd ..
-search="find-maximum $size A"
-if [[ "$size" == smoke ]]; then
-  search+=" warmUpSeconds=2 measuredSeconds=6 drainLimitSeconds=5"
-fi
-run "$search"
+mkdir -p benchmarks/results
+mkdir benchmarks/results/search benchmarks/results/comparison
+
+run find-maximum "$size" A
 mv benchmarks/results/*-"$size"-A.json benchmarks/results/search/
 maximum=(benchmarks/results/search/*.json)
 for ((round=1; round<=rounds; round++)); do

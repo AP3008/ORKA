@@ -89,9 +89,15 @@ final class Report {
           || result.halfOfMaximum() == null
           || !result.halfOfMaximum().equals(first.halfOfMaximum())
           || result.halfOfMaximum().eventsPerSecond() != settings.eventsPerSecond()
+          || result.halfOfMaximum().maximumEventsPerSecond() / 2 != settings.eventsPerSecond()
+          || (settings.failureDelaySeconds() != 0 && settings.failureDelaySeconds() != 1)
           || result.outcome() == null) {
         throw new IllegalArgumentException(
             "Expected clean runs from one commit, machine, size, load and failure scenario.");
+      }
+      if (result.setup() != Setup.A && result.outcome().failing().counts().failedRuns() == 0) {
+        throw new IllegalArgumentException(
+            "No failure observed for " + result.setup() + " at rank " + rank);
       }
       setups.add(result.setup());
     }
@@ -123,7 +129,7 @@ final class Report {
         .append(" events/s, failure delay ")
         .append(first.settings().failureDelaySeconds())
         .append(
-            " s. Median [min–max] per run. Delays in µs, counts per million measured events across both groups.\n\n");
+            " s. Median [min–max] across runs. Delays in µs, counts per million measured events across both groups.\n\n");
     for (var row : rows) {
       if (row.setup() == rows.getFirst().setup()) {
         table
@@ -168,11 +174,11 @@ final class Report {
     var svg =
         new StringBuilder(
             """
-            <svg xmlns="http://www.w3.org/2000/svg" width="1050" height="%d" font-family="sans-serif" font-size="14" fill="#172943">
+            <svg xmlns="http://www.w3.org/2000/svg" width="1250" height="%d" font-family="sans-serif" font-size="14" fill="#172943">
             <rect width="100%%" height="100%%" fill="white"/>
             <text x="15" y="24">%s</text>
             <text x="15" y="52">Rank / setup</text><text x="160" y="52">Median healthy p99 (µs, linear)</text>
-            <text x="580" y="52">Dropped / million [range]</text><text x="810" y="52">Unfinished / million [range]</text>
+            <text x="590" y="52">Dropped / million [range]</text><text x="915" y="52">Unfinished / million [range]</text>
             """
                 .formatted(70 + rows.size() * 32, title));
     double max =
@@ -184,7 +190,7 @@ final class Report {
       svg.append(
           """
           <text x="15" y="%d">%d / %s</text><rect x="160" y="%d" width="%d" height="16" fill="#176688"/>
-          <text x="%d" y="%d">%s</text><text x="580" y="%d">%s</text><text x="810" y="%d">%s</text>
+          <text x="%d" y="%d">%s</text><text x="590" y="%d">%s</text><text x="915" y="%d">%s</text>
           """
               .formatted(
                   y,
