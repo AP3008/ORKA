@@ -3,6 +3,7 @@ package io.github.ap3008.orka.store.postgres.internal;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.testing.HeldEvent;
 import io.github.ap3008.orka.core.testing.RandomRun;
 import io.github.ap3008.orka.core.testing.RandomRunStore;
@@ -69,6 +70,11 @@ final class PostgresRandomRunStore implements RandomRunStore {
   }
 
   @Override
+  public OperatorStore operatorStore() {
+    return store;
+  }
+
+  @Override
   public Set<ByteBuffer> holds() {
     return keys("select key_hash from orka.held_key where group_id = ?");
   }
@@ -107,6 +113,9 @@ final class PostgresRandomRunStore implements RandomRunStore {
 
   @Override
   public void commitLate() {
+    if (open == null) {
+      return;
+    }
     try {
       open.commit();
       open.setAutoCommit(true);

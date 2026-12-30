@@ -269,7 +269,7 @@ class ReplayTest {
     failures.putAll(Map.of(2L, 1, 3L, 1));
     startFrom(1);
     deliver(3);
-    memory.skip(PARTITION, 3);
+    skip(3);
     replayFrom(1);
     deliver(2);
     store.before = ReplayTest::crash;
@@ -418,9 +418,18 @@ class ReplayTest {
     failures.put(1L, 1);
     startFrom(1);
     deliver(3);
-    memory.skip(PARTITION, 1);
+    skip(1);
     retry();
     runs.clear();
+  }
+
+  private void skip(long position) {
+    var key =
+        memory.list("payments", "transfers", false, null, 10).stream()
+            .filter(held -> held.oldestPosition() == position)
+            .findFirst()
+            .orElseThrow();
+    memory.skip(PARTITION, key.keyHash(), position, "Ada", "bad data");
   }
 
   private void replayFrom(long position) {

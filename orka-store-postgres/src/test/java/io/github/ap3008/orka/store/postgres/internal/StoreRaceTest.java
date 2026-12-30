@@ -16,6 +16,8 @@ import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
 import io.github.ap3008.orka.core.internal.OperatorStore.HeldKey;
 import io.github.ap3008.orka.core.internal.OperatorStore.Retry;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.SkipRefusedException;
+import io.github.ap3008.orka.core.internal.SkipRefusedException.Refusal;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -493,6 +495,164 @@ class StoreRaceTest {
     retrying.get();
     takeover.get();
     return lease;
+  }
+
+  @Test
+  void g4EventThatArrivesWhileTheLastHeldOneIsSkippedIsRunByTheOwner() throws Exception {
+    var stored = appendDuringASkip(REAL);
+
+    assertTrue(stored.waited());
+    assertFalse(stored.result());
+    assertFalse(isStranded());
+  }
+
+  @Test
+  void g4WithoutTheHoldLockTheSkipStrandsTheEvent() throws Exception {
+    var stored = appendDuringASkip(HOLD_NOT_LOCKED);
+
+    assertFalse(stored.waited());
+    assertTrue(stored.result());
+    assertTrue(isStranded());
+  }
+
+  @Test
+  void g4SkipDoesNotLiftTheHoldWhileTheOwnerStoresAnEvent() throws Exception {
+    hold(Duration.ofHours(1));
+
+    var refusal =
+        during(store -> store.append(PARTITION, epoch, SAM, NEXT_EVENT), REAL, StoreRaceTest::skip);
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.empty(), refusal.result());
+    assertEquals(2, onlyKey().oldestPosition());
+    assertIsDueWithNoAttempts();
+  }
+
+  @Test
+  void g2SkipThatWaitsForTheStartOfAReplayIsRefused() throws Exception {
+    var refusal = skipWhileAReplayStarts(REAL);
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.of(Refusal.REPLAYING), refusal.result());
+    assertTrue(TestDatabase.heldEvent(database, PARTITION, 1).isPresent());
+  }
+
+  /** It looks at the replay in the statement that locks the key, which starts too early. */
+  @Test
+  void g2WithoutASecondLookTheSkipMissesTheReplay() throws Exception {
+    var refusal =
+        skipWhileAReplayStarts(sql -> {
+          if (sql.startsWith("select 1 from orka.partition_claim")) {
+            return sql + " and false";
+          }
+          return sql.startsWith("select coalesce(lease_until")
+              ? sql.replace(
+                  " for update",
+                  " and not exists (select from orka.partition_claim claim"
+                      + " where claim.group_id = held_key.group_id"
+                      + " and claim.topic = held_key.topic"
+                      + " and claim.partition = held_key.partition"
+                      + " and claim.replay_until is not null) for update")
+              : sql;
+        });
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.empty(), refusal.result());
+    assertTrue(TestDatabase.skippedEvent(database, PARTITION, 1).isPresent());
+  }
+
+  @Test
+  void g1ReplayThatStartsDuringASkipLeavesTheEventOut() throws Exception {
+    holdTwo();
+
+    var takeover = during(StoreRaceTest::skip, REAL, store -> takeOver(store, 1));
+
+    assertTrue(takeover.waited());
+    assertEquals(2, takeover.result().replayUntil());
+    assertEquals(Set.of(1L, 2L), takeover.result().storedPositions());
+    assertEquals(1, takeover.result().heldEvents());
+  }
+
+  @Test
+  void g2SkipDoesNotTakeTheEventThatAWorkerIsJustClaiming() throws Exception {
+    hold(Duration.ZERO);
+
+    var refusal =
+        during(store -> store.claim("payments", "transfers", LEASE), REAL, StoreRaceTest::skip);
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.of(Refusal.RUNNING), refusal.result());
+    assertTrue(onlyKey().running());
+  }
+
+  @Test
+  void g1SkipThatWaitsForASuccessDoesNotSkipTheNextEvent() throws Exception {
+    var expired = holdAndClaim(Duration.ZERO);
+    new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
+
+    var refusal = during(store -> store.succeeded(expired, null), REAL, StoreRaceTest::skip);
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.of(Refusal.NOT_OLDEST), refusal.result());
+    assertEquals(2, onlyKey().oldestPosition());
+  }
+
+  @Test
+  void g1RepeatedSkipWaitsForTheFirstOneThatCommitsLate() throws Exception {
+    holdTwo();
+
+    var refusal = during(StoreRaceTest::skip, REAL, StoreRaceTest::skip);
+
+    assertTrue(refusal.waited());
+    assertEquals(Optional.of(Refusal.NOT_OLDEST), refusal.result());
+    assertEquals(1, onlyKey().heldEvents());
+  }
+
+  @Test
+  void g3CleanUpsAndTheOwnerDoNotWaitForEachOther() throws Exception {
+    hold(Duration.ZERO);
+    skip(new PostgresHoldStore(database));
+
+    var stored =
+        during(
+            store -> store.wipeSkipped(Duration.ofNanos(1_000)),
+            REAL,
+            store -> {
+              store.wipeSkipped(Duration.ofNanos(1_000));
+              store.hold(PARTITION, epoch, SAM, NEXT_EVENT, "", Duration.ZERO);
+              return store.append(PARTITION, epoch, SAM, EVENT);
+            });
+
+    assertFalse(stored.waited());
+    assertTrue(stored.result());
+    assertNull(TestDatabase.skippedEvent(database, PARTITION, 1).orElseThrow().contents());
+  }
+
+  private SecondCall<Boolean> appendDuringASkip(UnaryOperator<String> sql) throws Exception {
+    hold(Duration.ZERO);
+    return during(
+        StoreRaceTest::skip, sql, store -> store.append(PARTITION, epoch, SAM, NEXT_EVENT));
+  }
+
+  private SecondCall<Optional<Refusal>> skipWhileAReplayStarts(UnaryOperator<String> sql)
+      throws Exception {
+    holdTwo();
+    return during(store -> store.takeOver(PARTITION, epoch, 1), sql, StoreRaceTest::skip);
+  }
+
+  private void holdTwo() {
+    hold(Duration.ZERO);
+    new PostgresHoldStore(database).append(PARTITION, epoch, SAM, NEXT_EVENT);
+  }
+
+  /** Skips event 1. Returns why that was refused, or empty if it wasn't. */
+  private static Optional<Refusal> skip(PostgresHoldStore store) {
+    try {
+      store.skip(PARTITION, SAM, 1, "Ada", "bad data");
+      return Optional.empty();
+    } catch (SkipRefusedException e) {
+      return Optional.of(e.refusal());
+    }
   }
 
   @Test

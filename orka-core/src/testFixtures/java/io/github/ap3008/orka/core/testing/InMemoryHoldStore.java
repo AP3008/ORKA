@@ -8,6 +8,8 @@ import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.RawEvent;
+import io.github.ap3008.orka.core.internal.SkipRefusedException;
+import io.github.ap3008.orka.core.internal.SkipRefusedException.Refusal;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,7 +17,6 @@ import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -69,12 +70,12 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     /** By position. A handled or skipped event is empty. */
     final TreeMap<Long, Optional<HeldEvent>> events = new TreeMap<>();
 
-    /** The positions of those empty events that were skipped instead of handled. */
-    final Set<Long> skipped = new HashSet<>();
+    /** Those of the empty events that were skipped instead of handled, by position. */
+    final Map<Long, SkippedEvent> skipped = new HashMap<>();
 
     void deleteHandled(Map<Long, Optional<HeldEvent>> from) {
       from.entrySet()
-          .removeIf(event -> event.getValue().isEmpty() && !skipped.contains(event.getKey()));
+          .removeIf(event -> event.getValue().isEmpty() && !skipped.containsKey(event.getKey()));
     }
   }
 
@@ -275,6 +276,53 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
             .count();
   }
 
+  @Override
+  public synchronized void skip(
+      GroupPartition id, byte[] keyHash, long position, String operator, String reason) {
+    if (operator.isBlank()) {
+      throw new SkipRefusedException(Refusal.BLANK_OPERATOR);
+    }
+    if (reason.isBlank()) {
+      throw new SkipRefusedException(Refusal.BLANK_REASON);
+    }
+    var partition = partition(id);
+    var key = ByteBuffer.wrap(keyHash);
+    var hold = partition.holds.get(key);
+    if (hold == null) {
+      throw new SkipRefusedException(Refusal.NOT_ON_HOLD);
+    }
+    var now = clock.instant();
+    if (hold.leaseUntil.isAfter(now)) {
+      throw new SkipRefusedException(Refusal.RUNNING);
+    }
+    if (partition.replayUntil != null) {
+      throw new SkipRefusedException(Refusal.REPLAYING);
+    }
+    var oldest = oldest(partition, key).orElseThrow();
+    if (oldest.event().position() != position) {
+      throw new SkipRefusedException(Refusal.NOT_OLDEST);
+    }
+    partition.events.put(position, Optional.empty());
+    partition.skipped.put(position, new SkippedEvent(oldest, operator, reason, now));
+    if (liftOrNext(partition, key).isPresent()) {
+      retry(id, keyHash);
+    }
+  }
+
+  @Override
+  public synchronized void wipeSkipped(Duration retention) {
+    if (retention.isNegative() || retention.isZero()) {
+      throw new IllegalArgumentException("The retention must be above 0, but is " + retention);
+    }
+    var latest = clock.instant().minus(retention);
+    for (var partition : partitions.values()) {
+      partition.skipped.replaceAll((position, event) ->
+          event.skippedAt().isAfter(latest)
+              ? event
+              : new SkippedEvent(null, event.operator(), event.reason(), event.skippedAt()));
+    }
+  }
+
   /** Records a held event as handled, and lifts the hold if it was the key's last one. */
   public synchronized void finish(GroupPartition id, long position) {
     var partition = partition(id);
@@ -283,10 +331,9 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
     liftOrNext(partition, key);
   }
 
-  /** Records a held event as skipped by an operator, and lifts the hold like {@link #finish}. */
-  public synchronized void skip(GroupPartition id, long position) {
-    finish(id, position);
-    partition(id).skipped.add(position);
+  /** The skipped event at a position, or empty if there is none. */
+  public synchronized Optional<SkippedEvent> skippedEvent(GroupPartition id, long position) {
+    return Optional.ofNullable(partition(id).skipped.get(position));
   }
 
   /** Whether an event is stored at a position without its contents. */

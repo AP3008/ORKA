@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.testing.HeldEvent;
 import io.github.ap3008.orka.core.testing.HoldStoreOwnerContract;
@@ -134,13 +135,8 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
   }
 
   @Override
-  protected void skip(GroupPartition partition, long position) {
-    finish(partition, position);
-    update(
-        partition,
-        "update orka.held_event set state = 'SKIPPED'"
-            + " where group_id = ? and topic = ? and partition = ? and record_offset = ?",
-        position);
+  protected OperatorStore operators() {
+    return new PostgresHoldStore(database);
   }
 
   @Override

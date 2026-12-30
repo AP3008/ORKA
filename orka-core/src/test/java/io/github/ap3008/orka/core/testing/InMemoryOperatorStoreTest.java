@@ -1,9 +1,12 @@
 package io.github.ap3008.orka.core.testing;
 
+import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.OperatorStore;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 
 class InMemoryOperatorStoreTest extends OperatorStoreContract {
 
@@ -23,5 +26,15 @@ class InMemoryOperatorStoreTest extends OperatorStoreContract {
   @Override
   protected OperatorStore operators() {
     return store;
+  }
+
+  @Override
+  protected Optional<SkippedEvent> skippedEvent(GroupPartition partition, long position) {
+    return store.skippedEvent(partition, position);
+  }
+
+  @Override
+  protected void pass(Duration time) {
+    now = now.plus(time);
   }
 }

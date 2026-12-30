@@ -42,6 +42,11 @@ final class InMemoryRandomRunStore implements RandomRunStore {
   }
 
   @Override
+  public OperatorStore operatorStore() {
+    return memory;
+  }
+
+  @Override
   public Set<ByteBuffer> holds() {
     return memory.holds(PARTITION);
   }

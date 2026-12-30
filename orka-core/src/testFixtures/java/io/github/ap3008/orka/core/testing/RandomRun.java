@@ -8,11 +8,14 @@ import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
 import io.github.ap3008.orka.core.internal.LeaseStore.Lease;
+import io.github.ap3008.orka.core.internal.OperatorStore.HeldKey;
 import io.github.ap3008.orka.core.internal.PartitionLostException;
 import io.github.ap3008.orka.core.internal.PartitionOwner;
 import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.core.internal.RetrySettings;
 import io.github.ap3008.orka.core.internal.SeededRetrySettings;
+import io.github.ap3008.orka.core.internal.SkipRefusedException;
+import io.github.ap3008.orka.core.internal.SkipRefusedException.Refusal;
 import io.github.ap3008.orka.core.internal.Timing;
 import io.github.ap3008.orka.core.internal.Worker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
@@ -29,6 +32,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.TreeSet;
@@ -43,9 +47,9 @@ import java.util.function.Supplier;
  * Runs the real {@link PartitionOwner} and {@link Worker} through one random schedule, which its
  * seed decides. Kafka is a list of events, a saved progress and one current instance.
  *
- * <p>An instance is a process with one owner and two workers, each on its own thread. Only one
- * thread runs at a time. It stops at every {@link #pause}, and the seed picks which one goes on.
- * Time is simulated too, so the same seed always gives the same history.
+ * <p>An instance is a process with one owner, two workers and an operator, each on its own thread.
+ * Only one thread runs at a time. It stops at every {@link #pause}, and the seed picks which one
+ * goes on. Time is simulated too, so the same seed always gives the same history.
  *
  * <p><b>Which runs of the handler are left out of the order check</b> (G5 allows it only for a
  * process that has lost its partition or its lease). A run is left out exactly if, when it
@@ -55,20 +59,21 @@ import java.util.function.Supplier;
  *   <li>it is an owner's, and an instance that Kafka chose later has taken over in the store. Being
  *       replaced in Kafka is not enough.
  *   <li>it is a worker's, and another worker has claimed the key since, or a takeover has found a
- *       replay since. An expired lease is not enough.
+ *       replay or an operator has skipped the event since. An expired lease is not enough.
  * </ul>
  *
  * <p>A worker that claims a key whose lease is still live fails the run at once. Otherwise broken
  * leases would only lead to more runs that are left out. The same goes for a worker that claims a
- * key of a partition that is replaying.
+ * key of a partition that is replaying, and for a skip in either case. A skipped event must never
+ * run again, unless that run is left out.
  *
  * <p><b>What a replay allows:</b> nothing extra in the order check. After progress was moved back,
  * a key's older events may repeat, and from there no event may be jumped, as after a crash (G5).
  * Beyond that check, every event at or after the new progress must succeed once more, or be held in
- * the end. Successes before an instance took over from that progress don't count. A replay that
- * starts although nobody moved progress back fails the run. There is one exception: an event stored
- * exactly at the new progress, if no later one is stored. That looks like a crash, so a handled
- * event there is skipped.
+ * the end, unless it was skipped. Successes before an instance took over from that progress don't
+ * count. A replay that starts although nobody moved progress back fails the run. There is one
+ * exception: an event stored exactly at the new progress, if no later one is stored. That looks
+ * like a crash, so a handled event there is skipped.
  *
  * <p><b>What these runs can't show:</b> a store call that waits for another one and then goes on,
  * because it fails instead; and a worker that gives up its lease after 100 events, because a run
@@ -98,6 +103,10 @@ public final class RandomRun {
     PARTITION_LOST,
     HOLD_LIFTED,
     NEEDS_ATTENTION,
+    SKIPPED,
+    SKIP_REFUSED_WHILE_RUNNING,
+    SKIP_REFUSED_WHILE_REPLAYING,
+    SKIP_REFUSED_AS_TOO_LATE,
     REPEATED,
     OWNER_RUN_LEFT_OUT,
     WORKER_RUN_LEFT_OUT
@@ -108,6 +117,7 @@ public final class RandomRun {
    *
    * @param stranded the positions of held events whose key is not on hold (G4)
    * @param notRunAgain the positions of events that a replay left out
+   * @param runAfterSkip the positions of events that ran although they were skipped before
    * @param history every step, in order
    */
   public record Result(
@@ -115,11 +125,15 @@ public final class RandomRun {
       Report report,
       Set<Long> stranded,
       Set<Long> notRunAgain,
+      Set<Long> runAfterSkip,
       Map<Happening, Integer> happenings,
       List<String> history) {
 
     public boolean isClean() {
-      return report.violations().isEmpty() && stranded.isEmpty() && notRunAgain.isEmpty();
+      return report.violations().isEmpty()
+          && stranded.isEmpty()
+          && notRunAgain.isEmpty()
+          && runAfterSkip.isEmpty();
     }
 
     @Override
@@ -132,6 +146,8 @@ public final class RandomRun {
           + stranded
           + ", not run again "
           + notRunAgain
+          + ", run after a skip "
+          + runAfterSkip
           + "\n"
           + String.join("\n", history);
     }
@@ -148,6 +164,7 @@ public final class RandomRun {
   private static final double SAVES_PROGRESS = 0.5;
 
   private static final int WORKERS = 2;
+  private static final int LONGEST_SECONDS_BETWEEN_SKIPS = 60;
   private static final int MOST_INSTANCES = 3;
   private static final int MOST_STEPS_TO_FINISH = 20_000;
   private static final int MOST_MICROS_PER_STEP = 200_000;
@@ -285,6 +302,9 @@ public final class RandomRun {
   /** The last claim of each key, until its worker has given it up. */
   private final Map<ByteBuffer, LiveLease> leases = new HashMap<>();
 
+  /** When each skip took effect. */
+  private final Map<Event, Instant> skipped = new HashMap<>();
+
   private boolean replaying;
   private final Set<UUID> lostToAReplay = new HashSet<>();
   private final List<MovedBack> movesBack = new ArrayList<>();
@@ -374,7 +394,7 @@ public final class RandomRun {
             .collect(toCollection(TreeSet::new));
     var heldEvents =
         held.stream().map(event -> log.get((int) event.event().position())).collect(toSet());
-    var report = OrderChecker.check(log, runs, Map.of(), heldEvents);
+    var report = OrderChecker.check(log, runs, skipped, heldEvents);
     if (report.repeats() > 0) {
       happenings.put(Happening.REPEATED, report.repeats());
     }
@@ -383,6 +403,7 @@ public final class RandomRun {
         report,
         stranded,
         notRunAgain(heldEvents),
+        runAfterSkip(),
         new EnumMap<>(happenings),
         List.copyOf(history));
   }
@@ -393,7 +414,7 @@ public final class RandomRun {
       log.stream()
           .filter(event -> event.number() >= moved.position)
           .filter(event -> event.number() != moved.position || !moved.looksLikeACrash)
-          .filter(event -> !held.contains(event))
+          .filter(event -> !held.contains(event) && !skipped.containsKey(event))
           .filter(event ->
               runs.stream()
                   .filter(run -> run.event().equals(event))
@@ -402,6 +423,14 @@ public final class RandomRun {
           .forEach(event -> missing.add(event.number()));
     }
     return missing;
+  }
+
+  private Set<Long> runAfterSkip() {
+    return runs.stream()
+        .filter(run -> !run.ownershipLost())
+        .filter(run -> run.start().isAfter(skipped.getOrDefault(run.event(), Instant.MAX)))
+        .map(run -> run.event().number())
+        .collect(toCollection(TreeSet::new));
   }
 
   private void disturb() {
@@ -456,6 +485,7 @@ public final class RandomRun {
     for (int i = 1; i <= WORKERS; i++) {
       start(instance, "worker " + i, this::work);
     }
+    start(instance, "operator", this::operate);
   }
 
   private void start(Instance instance, String name, Runnable body) {
@@ -663,6 +693,78 @@ public final class RandomRun {
         waitFor(POLL);
       }
     }
+  }
+
+  /**
+   * Skips the event that a list showed as a key's oldest some time ago. If the answer is lost, the
+   * operator does the same again.
+   */
+  private void operate() {
+    while (true) {
+      waitFor(Duration.ofSeconds(random.nextInt(LONGEST_SECONDS_BETWEEN_SKIPS)));
+      if (calm) {
+        return;
+      }
+      var keys =
+          store
+              .operatorStore()
+              .list(partition.group(), partition.topic(), false, null, Integer.MAX_VALUE);
+      if (!keys.isEmpty()) {
+        var key = pick(keys);
+        boolean answered = false;
+        while (!answered) {
+          pause();
+          try {
+            skip(key);
+            answered = true;
+          } catch (StoreFailed failure) {
+            waitFor(POLL);
+          }
+        }
+      }
+    }
+  }
+
+  private void skip(HeldKey key) {
+    long position = key.oldestPosition();
+    var calledAt = now;
+    call(
+        "skipping event " + position,
+        () -> {
+          try {
+            store
+                .operatorStore()
+                .skip(partition, key.keyHash(), position, "Ada", "event " + position);
+            return Optional.<Refusal>empty();
+          } catch (SkipRefusedException refused) {
+            return Optional.of(refused.refusal());
+          }
+        },
+        refusal -> refusal.isPresent() ? Change.NOTHING : Change.OTHER,
+        refusal -> {
+          if (refusal.isPresent()) {
+            note(
+                switch (refusal.get()) {
+                  case RUNNING -> Happening.SKIP_REFUSED_WHILE_RUNNING;
+                  case REPLAYING -> Happening.SKIP_REFUSED_WHILE_REPLAYING;
+                  case NOT_ON_HOLD, NOT_OLDEST -> Happening.SKIP_REFUSED_AS_TOO_LATE;
+                  case BLANK_OPERATOR, BLANK_REASON -> throw new AssertionError(refusal);
+                },
+                "is refused: " + refusal.get());
+            return;
+          }
+          note(Happening.SKIPPED, "has skipped it");
+          if (replaying) {
+            throw new AssertionError("The partition is replaying");
+          }
+          var last = leases.remove(ByteBuffer.wrap(key.keyHash()));
+          if (last != null && last.until().isAfter(calledAt)) {
+            throw new AssertionError("The key's lease is still live");
+          }
+          if (skipped.put(log.get((int) position), now) != null) {
+            throw new AssertionError("The event was skipped before");
+          }
+        });
   }
 
   private void handle(RawEvent event, BooleanSupplier ownershipLost) throws HandlerFailed {

@@ -3,6 +3,7 @@ package io.github.ap3008.orka.core.testing;
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
 import io.github.ap3008.orka.core.internal.LeaseStore;
+import io.github.ap3008.orka.core.internal.OperatorStore;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Set;
@@ -16,6 +17,8 @@ public interface RandomRunStore {
   HoldStore holdStore();
 
   LeaseStore leaseStore();
+
+  OperatorStore operatorStore();
 
   /** The hashes of all keys on hold. */
   Set<ByteBuffer> holds();
@@ -40,7 +43,7 @@ public interface RandomRunStore {
     return false;
   }
 
-  /** Commits the transaction that was kept open. */
+  /** Commits the transaction that was kept open. Does nothing if it was rolled back instead. */
   default void commitLate() {
     throw new UnsupportedOperationException();
   }
