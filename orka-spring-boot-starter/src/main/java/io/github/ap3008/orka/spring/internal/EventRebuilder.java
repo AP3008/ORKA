@@ -30,7 +30,7 @@ import org.springframework.kafka.support.KafkaHeaders;
  * always {@code CREATE_TIME}, and the leader epoch is missing. Has deserializers of its own,
  * because they aren't safe to share, so each worker needs its own instance.
  */
-final class RetryHandler<K, V> implements AutoCloseable {
+final class EventRebuilder<K, V> implements AutoCloseable {
 
   /** As on the first run, because Kafka has delivered the event only once. */
   private static final byte[] FIRST_DELIVERY = {0, 0, 0, 1};
@@ -41,14 +41,17 @@ final class RetryHandler<K, V> implements AutoCloseable {
   private @Nullable Deserializer<K> keyDeserializer;
   private @Nullable Deserializer<V> valueDeserializer;
 
-  RetryHandler(
+  EventRebuilder(
       AbstractMessageListenerContainer<K, V> container, OrderedRetryListener<K, V> listener) {
     this.container = container;
     this.listener = listener;
   }
 
-  /** Creates the deserializers for the first event, because most workers may never have one. */
-  void handle(GroupPartition partition, RawEvent event) throws Exception {
+  /**
+   * Rebuilds the event and runs the handler for it. Creates the deserializers only when the first
+   * event comes, because most workers may never have one.
+   */
+  void run(GroupPartition partition, RawEvent event) throws Exception {
     if (keyDeserializer == null || valueDeserializer == null) {
       createDeserializers();
     }
@@ -118,7 +121,8 @@ final class RetryHandler<K, V> implements AutoCloseable {
   /**
    * Creates what one more consumer of the listener would get. A supplier that returns the same
    * instance twice means that the application gave Spring one instance. All consumers share that
-   * one, and configure and close it, so a worker only uses it.
+   * one, and configure and close it, so a worker only uses it. It must be safe to use from several
+   * threads.
    */
   @SuppressWarnings("ReferenceEquality")
   private <T> Deserializer<T> create(

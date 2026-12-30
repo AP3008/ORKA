@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import org.apache.commons.logging.LogFactory;
 import org.jspecify.annotations.Nullable;
@@ -42,7 +41,7 @@ final class RetryWorkers<K, V> implements Timing {
   private final List<String> topics;
   private final CountDownLatch stopped = new CountDownLatch(1);
   private final CountDownLatch givenUp = new CountDownLatch(1);
-  private final AtomicBoolean claimsFail = new AtomicBoolean();
+  private final ClaimOutage claimOutage = new ClaimOutage();
   private final ScheduledThreadPoolExecutor renewals;
   private final List<Thread> threads;
 
@@ -105,7 +104,7 @@ final class RetryWorkers<K, V> implements Timing {
   /** Takes the topics in turn, so that none can keep the others waiting. */
   private void work() {
     KafkaUtils.setConsumerGroupId(group);
-    try (var handler = new RetryHandler<>(container, listener)) {
+    try (var events = new EventRebuilder<>(container, listener)) {
       var watched = new WatchedStore();
       var workers =
           topics.stream()
@@ -114,7 +113,7 @@ final class RetryWorkers<K, V> implements Timing {
                       watched,
                       group,
                       topic,
-                      (partition, event) -> handle(handler, partition, event),
+                      (partition, event) -> handle(events, partition, event),
                       this,
                       RetrySettings.DEFAULTS))
               .toList();
@@ -137,9 +136,9 @@ final class RetryWorkers<K, V> implements Timing {
     } catch (Throwable failure) {
       if (givenUp.getCount() > 0) {
         LOG.error(() ->
-            "An ORKA worker of group %s was stopped by a %s. The event it was running runs again within 30 seconds. The whole exception is logged at DEBUG, because it may contain customer data."
+            "A retry of group %s ended with a %s. Its event runs again within about 30 seconds. The whole exception is logged at DEBUG, because it may contain customer data."
                 .formatted(group, failure.getClass().getName()));
-        LOG.debug(failure, "A worker was stopped");
+        LOG.debug(failure, "A retry ended");
       }
       return false;
     }
@@ -157,13 +156,13 @@ final class RetryWorkers<K, V> implements Timing {
    * Clears the interrupt flag after the handler, because it would make the store's next call fail.
    * Whether ORKA stops is never read from that flag, because a handler may have cleared it.
    */
-  private void handle(RetryHandler<K, V> handler, GroupPartition partition, RawEvent event)
+  private void handle(EventRebuilder<K, V> events, GroupPartition partition, RawEvent event)
       throws Exception {
     if (givenUp.getCount() == 0) {
       throw new InterruptedException();
     }
     try {
-      handler.handle(partition, event);
+      events.run(partition, event);
     } finally {
       Thread.interrupted();
     }
@@ -194,6 +193,32 @@ final class RetryWorkers<K, V> implements Timing {
   }
 
   /**
+   * Whether the workers of this listener fail to claim keys. A claim that began before the last
+   * failure says nothing about now, so it doesn't end the outage.
+   */
+  private static final class ClaimOutage {
+
+    private boolean lasts;
+    private long lastFailure;
+
+    /** Notes a failure. Returns false if it belongs to an outage that is already known. */
+    synchronized boolean starts() {
+      boolean isNew = !lasts;
+      lasts = true;
+      lastFailure = System.nanoTime();
+      return isNew;
+    }
+
+    synchronized boolean endsWithClaimFrom(long start) {
+      if (!lasts || start - lastFailure <= 0) {
+        return false;
+      }
+      lasts = false;
+      return true;
+    }
+  }
+
+  /**
    * One worker's view of the store. It ends the worker's round when the listener stops or pauses,
    * and logs each outage of the database once.
    */
@@ -203,21 +228,27 @@ final class RetryWorkers<K, V> implements Timing {
 
     /**
      * The listener's consumers must exist, because they configure a deserializer that workers share
-     * with them.
+     * with them. The claim may have waited for a connection, so the listener is checked once more,
+     * and the key is given back if it has stopped or paused.
      */
     @Override
     public @Nullable Lease claim(String group, String topic, Duration length) {
       if (!mayGoOn() || !container.isChildRunning()) {
         return null;
       }
+      long start = System.nanoTime();
       try {
         var lease = store.claim(group, topic, length);
-        if (claimsFail.getAndSet(false)) {
+        if (lease != null && !mayGoOn()) {
+          store.renew(lease, Duration.ZERO);
+          return null;
+        }
+        if (claimOutage.endsWithClaimFrom(start)) {
           LOG.info(() -> "ORKA can look for held events of group %s again.".formatted(group));
         }
         return lease;
       } catch (RuntimeException e) {
-        if (!claimsFail.getAndSet(true)) {
+        if (claimOutage.starts()) {
           LOG.warn(() ->
               "ORKA can't look for held events of group %s, because of a %s. It tries again every second. Until then, no held event is retried. The whole exception is logged at DEBUG."
                   .formatted(group, rootOf(e)));

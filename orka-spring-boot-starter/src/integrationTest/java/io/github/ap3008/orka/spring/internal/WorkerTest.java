@@ -268,7 +268,7 @@ class WorkerTest {
     }
   }
 
-  /** The event that already runs is finished, and the next one of its key waits. */
+  /** G2: the event that already runs is finished, and the next one of its key waits. */
   @ParameterizedTest
   @ValueSource(strings = {"the listener is paused", "the listener stops", "the app stops"})
   void retriesNothingWhile(String how) throws Exception {
@@ -313,6 +313,7 @@ class WorkerTest {
     }
   }
 
+  /** G1 and G5. */
   @Test
   void stoppingTheAppLetsARetryFinish() throws Exception {
     createTopic(topic, Map.of());
@@ -445,7 +446,10 @@ class WorkerTest {
     assertThat(output.getOut().split("ORKA can't look for held events", -1)).hasSize(2);
   }
 
-  /** G3: a worker that waits for a connection holds up nobody else. */
+  /**
+   * G3: a worker that waits for a connection holds up nobody else. If the listener is paused in the
+   * meantime, the worker claims nothing.
+   */
   @Test
   void healthyEventsRunWhileTheConnectionPoolIsEmpty() throws Exception {
     createTopic(topic, Map.of());
@@ -466,7 +470,15 @@ class WorkerTest {
         await().atMost(TIMEOUT).until(WorkerTest::aWorkerWaitsForAConnection);
         send("priya", "deposit");
         await().atMost(Duration.ofSeconds(2)).until(() -> succeeded(app) == 1);
+        await()
+            .atMost(TIMEOUT)
+            .until(() ->
+                query("select next_attempt_at <= now() from orka.held_key where topic = ?")
+                    .equals(List.of("t")));
+        listener(app).pause();
       }
+      int runs = runs(app).size();
+      await().during(Duration.ofSeconds(3)).atMost(TIMEOUT).until(() -> runs(app).size() == runs);
     }
   }
 

@@ -16,13 +16,16 @@ import org.springframework.kafka.listener.AbstractMessageListenerContainer;
  */
 final class WorkerLifecycle implements SmartLifecycle {
 
-  /** With {@link #GIVE_UP_WITHIN}, just under the 10 s that all retries together may take. */
-  private static final Duration FINISH_WITHIN = Duration.ofSeconds(9);
+  /**
+   * With {@link #GIVE_UP_WITHIN}, 9 s for all retries together. The application has to stop within
+   * 10 s, and the rest of Spring needs some of that.
+   */
+  private static final Duration FINISH_WITHIN = Duration.ofMillis(8500);
 
   private static final Duration GIVE_UP_WITHIN = Duration.ofMillis(500);
 
   private final ObjectProvider<KafkaListenerEndpointRegistry> registries;
-  private final List<Supplier<RetryWorkers<?, ?>>> listeners = new ArrayList<>();
+  private final List<Supplier<RetryWorkers<?, ?>>> starters = new ArrayList<>();
   private final List<RetryWorkers<?, ?>> started = new ArrayList<>();
   private volatile boolean running;
 
@@ -33,18 +36,18 @@ final class WorkerLifecycle implements SmartLifecycle {
   /**
    * Adds a listener. One that belongs to a lazy bean can come after the start.
    *
-   * @param workers starts the listener's workers
+   * @param starter starts the listener's workers
    */
-  synchronized void add(Supplier<RetryWorkers<?, ?>> workers) {
-    listeners.add(workers);
+  synchronized void add(Supplier<RetryWorkers<?, ?>> starter) {
+    starters.add(starter);
     if (running) {
-      started.add(workers.get());
+      started.add(starter.get());
     }
   }
 
   @Override
   public synchronized void start() {
-    listeners.forEach(workers -> started.add(workers.get()));
+    starters.forEach(starter -> started.add(starter.get()));
     running = true;
   }
 

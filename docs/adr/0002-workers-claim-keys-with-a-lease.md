@@ -14,7 +14,7 @@ Held events are retried by background workers on any instance, so healthy custom
 - A retry can run on a different instance than the first attempt, and Spring's record interceptors don't run on retries.
 - The 4 workers of a listener share all of its topics and take them in turn, so no topic can keep the others waiting.
 - Workers claim nothing while their listener is stopped or paused. A key's round then ends after the event that is running.
-- When the application stops, ORKA waits up to 10 s for all running retries together, while Spring stops the listeners. Then it interrupts them. A retry that ends because of that gives its lease back, and no attempt is counted.
+- When the application stops, ORKA waits 8.5 s for all running retries together, while Spring stops the listeners. Then it interrupts them and waits at most 0.5 s more, so that the application can stop within 10 s. A retry that ends because of that gives its lease back, and no attempt is counted.
 - Each claim, renewal and result takes a connection from the application's pool for one short transaction, and none is held while the handler runs. If the pool is empty, retries wait and healthy events don't. If a renewal waits so long that the lease expires, another worker may run the same event again.
 - After a worker dies, its key waits up to 31 s.
 - Expiry is always judged by the database clock, never by an instance's clock.
