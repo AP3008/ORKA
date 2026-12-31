@@ -41,6 +41,43 @@ class PostgresLeaseStoreTest extends LeaseStoreContract {
   }
 
   @Test
+  void reportsOnlyRecordedRetriesAndLiftsEvenIfAnObserverThrows() throws SQLException {
+    insertHolds(1, 1);
+    TestDatabase.execute(
+        database, "update orka.held_key set started_at = now() - interval '1 hour'");
+    var changes = new ArrayList<String>();
+    var store =
+        new PostgresHoldStore(
+            database,
+            new PostgresHoldStore.Observer() {
+              @Override
+              public void failed(
+                  GroupPartition partition, long offset, String type, boolean attention) {
+                changes.add(type);
+              }
+
+              @Override
+              public void succeeded(GroupPartition partition) {
+                changes.add("success");
+                throw new IllegalStateException();
+              }
+
+              @Override
+              public void lifted(GroupPartition partition, Duration duration) {
+                changes.add("lifted after " + duration.toHours());
+              }
+            });
+    var first = store.claim("payments", "transfers", Duration.ofMinutes(1));
+    store.failed(first, "Failure: secret", Duration.ZERO);
+    var second = store.claim("payments", "transfers", Duration.ofMinutes(1));
+    store.failed(first, "lost", null);
+    store.succeeded(first, null);
+    store.succeeded(second, null);
+    store.succeeded(second, null);
+    assertEquals(List.of("Failure", "success", "lifted after 1"), changes);
+  }
+
+  @Test
   void g2EightThreadsClaimEachOf1000KeysOnce() throws Exception {
     insertHolds(1_000, 1_000);
     var start = new CyclicBarrier(8);

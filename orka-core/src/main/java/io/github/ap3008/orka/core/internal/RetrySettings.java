@@ -74,7 +74,7 @@ public final class RetrySettings {
     this.random = random;
   }
 
-  int maxHeldPerPartition() {
+  public int maxHeldPerPartition() {
     return maxHeldPerPartition;
   }
 

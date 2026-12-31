@@ -4,6 +4,7 @@ dependencies {
     annotationProcessor(platform(libs.spring.boot.dependencies))
     annotationProcessor(libs.spring.boot.configuration.processor)
     compileOnly(platform(libs.spring.boot.dependencies))
+    compileOnly(libs.micrometer.core)
     compileOnly(libs.spring.boot.starter.jdbc)
     compileOnly(libs.spring.boot.starter.kafka)
 
@@ -20,6 +21,7 @@ dependencies {
 
     "integrationTestImplementation"(testFixtures(project(":orka-core")))
     "integrationTestImplementation"(libs.kafka.clients)
+    "integrationTestImplementation"(libs.micrometer.core)
     "integrationTestImplementation"(libs.spring.boot.starter.jackson)
     "integrationTestImplementation"(libs.testcontainers.kafka)
 }

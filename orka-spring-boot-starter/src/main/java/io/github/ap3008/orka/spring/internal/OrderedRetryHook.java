@@ -4,6 +4,7 @@ import io.github.ap3008.orka.spring.OrderedRetry;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -131,6 +132,12 @@ final class OrderedRetryHook
       var wrapped =
           OrderedRetryListener.wrap(
               container, UnsupportedSettings.name(method), store, settings.retries());
+      var metrics = beans.getBean(OrkaMetrics.class);
+      String group = Objects.requireNonNull(container.getGroupId());
+      for (String topic : Objects.requireNonNull(container.getContainerProperties().getTopics())) {
+        metrics.register(group, topic, settings.retries().maxHeldPerPartition(), store);
+      }
+      wrapped.fallback.watch((topic, stopped) -> metrics.fallback(group, topic, stopped));
       workers.getObject().add(() -> new RetryWorkers<>(container, wrapped, store, settings));
     };
   }
