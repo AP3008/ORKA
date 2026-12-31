@@ -54,6 +54,6 @@ class MaximumSearchTest {
     var counts = new Counts(1 + dropped, 1, dropped, 0, 0, 0, 0);
     var delays = Delays.of(histogram);
     var none = new Group(new Counts(0, 0, 0, 0, 0, 0, 0), Delays.of(new Histogram(3)));
-    return new Outcome(delays, failedSends, gaveUp, counts, new Group(counts, delays), none);
+    return new Outcome(delays, failedSends, gaveUp, counts, new Group(counts, delays), none, null);
   }
 }

@@ -78,8 +78,8 @@ record Settings(
                       "failureStartSeconds",
                       "30",
                       "drainLimitSeconds",
-                      "120"));
-      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 1, 60, 60, 0, 300, 1);
+                      "600"));
+      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 1, 60, 60, 0, 900, 1);
       default -> throw new IllegalArgumentException("Unknown size: " + size);
     };
   }

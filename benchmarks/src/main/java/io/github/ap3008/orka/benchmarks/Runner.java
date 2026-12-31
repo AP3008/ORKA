@@ -11,10 +11,18 @@ import java.time.InstantSource;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
@@ -54,10 +62,11 @@ final class Runner {
               "spring.datasource.url", postgres.getJdbcUrl(),
               "spring.datasource.username", postgres.getUsername(),
               "spring.datasource.password", postgres.getPassword());
-      var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()));
+      var samples = setup == Setup.E ? new HoldSamples() : null;
+      var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()), samples);
       var arguments = applicationSettings(setup, settings);
       try (var app = start(DemoApplication.class, measurement, connections, arguments)) {
-        var outcome = measure(app, setup, measurement, settings);
+        var outcome = measure(app, setup, measurement, settings, samples);
         return new Run(
             Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
             settingsOf(app, setup, connections.keySet()),
@@ -128,43 +137,90 @@ final class Runner {
   }
 
   private static Outcome measure(
-      ConfigurableApplicationContext app, Setup setup, Measurement measurement, Settings settings)
-      throws InterruptedException {
+      ConfigurableApplicationContext app,
+      Setup setup,
+      Measurement measurement,
+      Settings settings,
+      HoldSamples samples)
+      throws Exception {
     var listeners = app.getBean(KafkaListenerEndpointRegistry.class);
     if (!await(START_LIMIT, () -> haveAllPartitions(listeners, settings.partitions()))) {
       throw new IllegalStateException("The listeners didn't get their partitions.");
     }
 
-    var start = Instant.now();
-    var measuredFrom = start.plus(settings.warmUp());
-    var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
-    measurement.measureFrom(measuredFrom);
-    for (var customer : settings.namesOfFailingCustomers()) {
-      app.getBean(Failures.class)
-          .add(
-              customer,
-              failureStart,
-              failureStart.plusSeconds(settings.failureSeconds()),
-              Duration.ofSeconds(settings.failureDelaySeconds()));
-    }
-    Schedule.send(
-        settings.traffic(),
-        start,
-        InstantSource.system(),
-        Thread::sleep,
-        measurement,
-        app.getBean(TrafficGenerator.class)::send);
+    try (var timer = Executors.newSingleThreadScheduledExecutor()) {
+      var sampling =
+          samples == null
+              ? null
+              : timer.scheduleWithFixedDelay(
+                  () -> samples.sample(app.getBean(DataSource.class)), 0, 2, TimeUnit.SECONDS);
+      var start = Instant.now();
+      var measuredFrom = start.plus(settings.warmUp());
+      var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
+      measurement.measureFrom(measuredFrom);
+      for (var customer : settings.namesOfFailingCustomers()) {
+        app.getBean(Failures.class)
+            .add(
+                customer,
+                failureStart,
+                failureStart.plusSeconds(settings.failureSeconds()),
+                Duration.ofSeconds(settings.failureDelaySeconds()));
+      }
+      Schedule.send(
+          settings.traffic(),
+          start,
+          InstantSource.system(),
+          Thread::sleep,
+          measurement,
+          app.getBean(TrafficGenerator.class)::send);
 
-    var drainLimit = Duration.ofSeconds(settings.drainLimitSeconds());
-    try (var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
-      var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
-      var finished =
-          await(
-              drainLimit,
-              () ->
-                  measurement.unfinished() == 0
-                      || (setup.waitsInPartition && progress(admin, group) == measurement.sent()));
-      return measurement.outcome(!finished);
+      var drainLimit = Duration.ofSeconds(settings.drainLimitSeconds());
+      try (var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
+        var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
+        var finished =
+            await(
+                drainLimit,
+                () ->
+                    measurement.unfinished() == 0
+                        || (setup.waitsInPartition
+                            && progress(admin, group) == measurement.sent()));
+        if (samples == null) return measurement.outcome(!finished);
+        timer.shutdown();
+        if (!timer.awaitTermination(30, TimeUnit.SECONDS))
+          throw new IllegalStateException("Hold sampling timed out.");
+        if (sampling.state() == Future.State.FAILED)
+          throw new IllegalStateException("Hold sampling failed.", sampling.exceptionNow());
+        int limit = HoldSamples.limit(app);
+        if (finished)
+          return measurement.outcome(
+              false, samples.reconcile(limit, Map.of(), Map.of(), Map.of(), 0));
+
+        app.stop();
+        var topic = app.getEnvironment().getRequiredProperty("demo.topic");
+        var request =
+            IntStream.range(0, settings.partitions())
+                .boxed()
+                .collect(
+                    Collectors.toMap(
+                        partition -> new TopicPartition(topic, partition),
+                        partition -> OffsetSpec.latest()));
+        var ends =
+            admin.listOffsets(request).all().get().entrySet().stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
+        var progress =
+            admin
+                .listConsumerGroupOffsets(group)
+                .partitionsToOffsetAndMetadata()
+                .get()
+                .entrySet()
+                .stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
+        var held = HoldSamples.held(app.getBean(DataSource.class));
+        synchronized (measurement) {
+          return measurement.outcome(
+              true, samples.reconcile(limit, progress, ends, held, measurement.unfinished()));
+        }
+      }
     }
   }
 

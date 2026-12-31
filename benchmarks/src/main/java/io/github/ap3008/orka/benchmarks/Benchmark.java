@@ -84,6 +84,17 @@ public final class Benchmark {
                 maximum)
             .write(RESULTS);
     System.out.println("Wrote benchmarks/" + file);
+    if (setup == Setup.E
+        && runs.stream()
+            .anyMatch(r ->
+                r.outcome().holds().lost() > 0
+                    || r.outcome().healthy().counts().outOfOrder()
+                            + r.outcome().failing().counts().outOfOrder()
+                            + r.outcome().warmUp().outOfOrder()
+                        > 0)) {
+      throw new IllegalStateException(
+          "Setup E lost events or ran them out of order. Inspect the result file.");
+    }
   }
 
   /** The size, then what a search changes, then what the caller changes. */

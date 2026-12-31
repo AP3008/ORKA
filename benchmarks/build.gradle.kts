@@ -8,6 +8,7 @@ application {
 
 dependencies {
     implementation(project(":demo"))
+    implementation(project(":orka-spring-boot-starter"))
     implementation(platform(libs.spring.boot.dependencies))
     implementation(libs.hdrhistogram)
     implementation(libs.spring.boot.starter.jackson)

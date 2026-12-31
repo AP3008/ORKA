@@ -14,10 +14,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.HdrHistogram.Histogram;
+import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -172,6 +174,24 @@ class MeasurementTest {
 
     assertMillis(
         Duration.ofDays(365).toMillis(), measurement.outcome(false).healthy().delayMicros().p50());
+  }
+
+  /** G1. A handled offset and a held offset beyond progress must not hide a lost one. */
+  @Test
+  void accountsForEachUnfinishedOffsetOnlyOnce() {
+    var partition = new TopicPartition("payments", 0);
+    var positions = new HoldSamples();
+    positions.handled(0, 0);
+    positions.handled(0, 0);
+    positions.handled(0, 4);
+    positions.observe(1);
+    var check =
+        positions.reconcile(
+            3, Map.of(partition, 3L), Map.of(partition, 6L), Map.of(0, Set.of(2, 3)), 5);
+    assertEquals(2, check.peakHeld());
+    assertEquals(2, check.held());
+    assertEquals(1, check.pending());
+    assertEquals(2, check.lost());
   }
 
   @Test

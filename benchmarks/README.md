@@ -26,9 +26,9 @@ One run sends generated traffic to one setup and writes one JSON file with every
 
 ## Comparing delay and order (B1 and B2)
 
-Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 120 seconds to drain.
+Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
 
-On a dedicated benchmark machine, from the repository root with a clean checkout and empty `benchmarks/results`, run five rounds with the full timings (failure starts 60 seconds into measurement). Archive the results outside the checkout before changing the failure delay and running again.
+On a dedicated benchmark machine, from the repository root with a clean checkout and empty `benchmarks/results`, run five rounds with the full timings (failure starts 60 seconds into measurement, with up to 900 seconds to drain after sending). Archive the results outside the checkout before changing the failure delay and running again.
 
 ```sh
 bash benchmarks/compare.sh full 0 A B-growing B-fixed C D E
@@ -65,6 +65,7 @@ These differ from the defaults for every setup:
 
 | Setting | Value | Default | Reason |
 |---|---|---|---|
+| `logging.level.root` | `OFF` | `INFO` | Keep event data out of the logs and avoid timing console output. A real app that logs every failure pays for that work. |
 | `spring.kafka.listener.concurrency` | `consumerThreads` | 1 | One thread per partition |
 | `spring.datasource.hikari.maximum-pool-size` | `connectionPool`, 20 | 10 | More than the 12 consumer threads of `full`, so that they don't wait for a connection. In `D`, more threads than that share it. |
 | `spring.kafka.consumer.auto-offset-reset` | `earliest` | `latest` | No event is missed if it is sent before a consumer has a position |
@@ -103,7 +104,9 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 - Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
 - Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The first failing customer is rank `firstFailingCustomer` (default 1, the busiest), followed by consecutive ranks. The same customers form the group in `A`, so its healthy customers are the same ones.
 - `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so. If `failedSends` isn't 0, the runner can't be sure of it, waits until it gives up, and counts them as `unfinished`.
-- `unfinished` events hadn't succeeded when the runner gave up. They may be lost or only slow, and in `D` and `E` the runner can't tell which. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- `unfinished` events hadn't succeeded when the runner gave up. In `D` the runner cannot tell lost from slow. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- E samples the number of `HELD` rows in `orka.held_event` by partition every two seconds. `holds.peakHeld` is the largest sample across partitions. Compare it with the listener’s `maxHeldPerPartition`. A short spike can fall between samples.
+- If E times out, the runner stops the listeners and workers and counts any successes during shutdown. It checks unfinished offsets, including warm-up, against the held rows and Kafka’s saved progress and end offsets on the fresh topic. Held events count once, even if Kafka could deliver them again. Remaining events at or beyond progress are pending in Kafka. Anything else, including a missing send, counts as lost. The job stops after saving the raw file if E loses an event or runs one out of order.
 - The delay of `dropped` and `unfinished` events is **missing** from the histogram. Never quote a delay without those two counts.
 - `outOfOrder` events started their first run, successful or not, before an earlier event of the same customer had succeeded. Earlier events that never succeeded are left out of this, or one dropped event would put all later ones of its customer out of order. So the count can be lower than the number of times ORKA's guarantee of order per key is broken: that guarantee doesn't allow a drop either.
 - `repeats` are successful runs of an event that had already succeeded. They don't change its delay. The run ends once nothing is unfinished, so later repeats aren't counted.

@@ -72,8 +72,14 @@ final class Measurement extends RunLog {
   private final Tally failing = new Tally();
   private Instant measuredFrom = Instant.MAX;
   private long failedSends;
+  private final HoldSamples samples;
 
   Measurement(Set<String> failingCustomers) {
+    this(failingCustomers, null);
+  }
+
+  Measurement(Set<String> failingCustomers, HoldSamples samples) {
+    this.samples = samples;
     this.failingCustomers = failingCustomers;
   }
 
@@ -117,6 +123,7 @@ final class Measurement extends RunLog {
       tally.repeats++;
       return;
     }
+    if (samples != null) samples.handled(run.partition(), run.offset());
     customer.handled.set(number);
     customer.lastHandled = number;
     customer.lastHandledAt = run.finishTime();
@@ -144,13 +151,18 @@ final class Measurement extends RunLog {
    *     dropped them.
    */
   synchronized Outcome outcome(boolean gaveUp) {
+    return outcome(gaveUp, null);
+  }
+
+  synchronized Outcome outcome(boolean gaveUp, HoldSamples.Summary holds) {
     return new Outcome(
         Delays.of(generatorBehind),
         failedSends,
         gaveUp,
         warmUp.counts(gaveUp),
         healthy.group(gaveUp),
-        failing.group(gaveUp));
+        failing.group(gaveUp),
+        holds);
   }
 
   private Tally tally(String customer, Instant scheduled) {

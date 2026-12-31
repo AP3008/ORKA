@@ -182,15 +182,32 @@ final class Report {
                   row.rate(Counts::outOfOrder),
                   row.rate(Counts::unfinished),
                   row.rate(Counts::repeats)));
+      if (row.setup() == Setup.E) {
+        var samples = row.runs().stream().map(Outcome::holds).toList();
+        int limit = samples.getFirst().maxHeldPerPartition();
+        if (samples.stream().anyMatch(sample -> sample.maxHeldPerPartition() != limit)) {
+          throw new IllegalArgumentException("Different hold limits.");
+        }
+        table.append(
+            "\nE sampled up to %d held events per partition (limit %d) and reached the limit in %d of %d runs. Unfinished across all runs including warm-up: %d held, %d pending in Kafka, %d lost.\n"
+                .formatted(
+                    samples.stream().mapToInt(HoldSamples.Summary::peakHeld).max().orElseThrow(),
+                    limit,
+                    samples.stream().filter(sample -> sample.peakHeld() >= limit).count(),
+                    samples.size(),
+                    samples.stream().mapToLong(HoldSamples.Summary::held).sum(),
+                    samples.stream().mapToLong(HoldSamples.Summary::pending).sum(),
+                    samples.stream().mapToLong(HoldSamples.Summary::lost).sum()));
+      }
     }
     table.append(
         """
 
-        Dropped and unfinished events have no delay sample. A run with no healthy successes makes delays n/a. D and E cannot distinguish loss from slow handling.
+        Dropped and unfinished events have no delay sample. A run with no healthy successes makes delays n/a. D cannot distinguish loss from slow handling.
         Events behind a dropped event do not count as out of order, understating G2 violations for C.
         A excludes the same customer but has no failure. B and D have no jitter, E has ±20%%.
         D uses the same concurrency per topic across 9 topics sharing one pool of %d connections.
-        Whether E reached its hold limit or stopped a partition is unknown (fallback metrics unavailable).
+        E samples every two seconds and can miss brief peaks.
 
         ![Healthy p99](report.svg)
         """
@@ -243,8 +260,8 @@ final class Report {
     }
     return svg.append(
             """
-            <text x="15" y="%d">Events behind dropped events are excluded from out-of-order counts, understating G2 violations. D and E cannot distinguish loss from slow handling.</text>
-            <text x="15" y="%d">D shares one pool across 9 topics with separate consumers. E partition stops and hold limits are unmeasured. Missing events have no delay sample.</text>
+            <text x="15" y="%d">Events behind dropped events are excluded from out-of-order counts, understating G2 violations. D cannot distinguish loss from slow handling.</text>
+            <text x="15" y="%d">D shares one pool across 9 topics with separate consumers. See the table for E’s sampled hold limits. Missing events have no delay sample.</text>
             </svg>
             """
                 .formatted(y, y + 24))

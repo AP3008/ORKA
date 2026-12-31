@@ -1,6 +1,8 @@
 name: benchmarks
 
 on:
+  push:
+    branches: [feat/ada-101-first-comparison]
   workflow_dispatch:
     inputs:
       scenario:
@@ -27,6 +29,10 @@ concurrency:
 
 jobs:
   comparison:
+    strategy:
+      fail-fast: false
+      matrix:
+        failure: ${{ github.event_name == 'push' && fromJSON('["0","1"]') || fromJSON(format('["{0}"]', inputs.failure)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 250
     steps:
@@ -40,9 +46,9 @@ jobs:
           cache: gradle
       - shell: bash
         env:
-          SCENARIO: ${{ inputs.scenario }}
-          SETUPS: ${{ inputs.setups }}
-          FAILURE: ${{ inputs.failure }}
+          SCENARIO: ${{ inputs.scenario || 'B1-B2' }}
+          SETUPS: ${{ inputs.setups || 'A B-growing B-fixed C D E' }}
+          FAILURE: ${{ matrix.failure }}
         run: |
           [[ "$SCENARIO" == B1-B2 ]]
           read -ra setups <<< "$SETUPS"
@@ -51,6 +57,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: comparison-${{ inputs.failure }}
+          name: comparison-${{ matrix.failure }}
           path: benchmarks/results/
           if-no-files-found: error

@@ -103,6 +103,7 @@ class SettingsTest {
     assertEquals(12, full.partitions());
     assertEquals(120, full.warmUpSeconds());
     assertEquals(300, full.measuredSeconds());
+    assertEquals(900, full.drainLimitSeconds());
     assertThrows(IllegalArgumentException.class, () -> Settings.of("huge"));
   }
 
@@ -117,6 +118,7 @@ class SettingsTest {
               Map.of("firstFailingCustomer", "100", "failingCustomers", "2"));
       assertEquals(60, trial.warmUpSeconds());
       assertEquals(120, trial.measuredSeconds());
+      assertEquals(600, trial.drainLimitSeconds());
       assertEquals(30, trial.failureStartSeconds());
       assertEquals(setup == Setup.A ? 0 : 60, trial.failureSeconds());
       assertEquals(List.of("customer-100", "customer-101"), trial.namesOfFailingCustomers());

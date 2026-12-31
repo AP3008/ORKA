@@ -85,6 +85,32 @@ class ReportTest {
     assertTrue(table.contains("700000 [700000–700000]"));
   }
 
+  @Test
+  void reportsTheSampledLimitAndAccountsForUnfinishedEventsAtEachRank() throws Exception {
+    for (int rank : List.of(1, 100)) {
+      var file = write(rank, 10);
+      var json = (tools.jackson.databind.node.ObjectNode) Result.JSON.readTree(file);
+      json.put("setup", "E");
+      var outcome = (tools.jackson.databind.node.ObjectNode) json.get("outcome");
+      outcome
+          .putObject("holds")
+          .put("maxHeldPerPartition", 10)
+          .put("peakHeld", rank == 1 ? 10 : 3)
+          .put("held", 1)
+          .put("pending", 0)
+          .put("lost", 0);
+      ((tools.jackson.databind.node.ObjectNode) outcome.at("/failing/counts"))
+          .put("dropped", 0)
+          .put("unfinished", 1);
+      Result.JSON.writeValue(file, json);
+    }
+    Report.write(folder);
+    var table = Files.readString(folder.resolve("report.md"));
+    assertTrue(table.contains("reached the limit in 1 of 1 runs"));
+    assertTrue(table.contains("reached the limit in 0 of 1 runs"));
+    assertTrue(table.contains("1 held, 0 pending in Kafka, 0 lost"));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "commit,id,def",
@@ -115,7 +141,7 @@ class ReportTest {
             new Delays(1000L * delay, 2000L * delay, 3000L * delay, ""));
     var failing = new Group(new Counts(3, 2, 1, 0, 2, 2, 10), new Delays(500L, 600L, 700L, ""));
     var outcome =
-        new Outcome(null, 0, false, new Counts(100, 100, 0, 0, 0, 0, 0), healthy, failing);
+        new Outcome(null, 0, false, new Counts(100, 100, 0, 0, 0, 0, 0), healthy, failing, null);
     return new Result(
             "trial",
             Setup.C,
