@@ -50,6 +50,26 @@ class ReplayTest {
   private final Map<Long, Runnable> during = new HashMap<>();
 
   private final List<Long> runs = new ArrayList<>();
+
+  /** What the owners reported. */
+  private final List<String> replays = new ArrayList<>();
+
+  private final PartitionOwner.Listener listener =
+      new PartitionOwner.Listener() {
+        @Override
+        public void almostFull(GroupPartition partition, int heldEvents) {}
+
+        @Override
+        public void replayStarted(GroupPartition partition, long from, long until) {
+          replays.add("start " + from + " to " + until);
+        }
+
+        @Override
+        public void replayEnded(GroupPartition partition, long position) {
+          replays.add("end " + position);
+        }
+      };
+
   private Runnable beforeSaving = () -> {};
   private PartitionOwner owner;
   private long progress;
@@ -68,6 +88,7 @@ class ReplayTest {
     deliver(5);
 
     assertEquals(List.of(2L, 3L, 4L, 5L), runs);
+    assertEquals(List.of("start 2 to 5", "end 5"), replays);
   }
 
   @Test
@@ -157,7 +178,11 @@ class ReplayTest {
           public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
             var takeover = super.takeOver(partition, epoch, savedProgress);
             return new Takeover(
-                takeover.heldKeys(), Set.of(), takeover.heldEvents(), takeover.replayUntil());
+                takeover.heldKeys(),
+                Set.of(),
+                takeover.heldEvents(),
+                takeover.replayUntil(),
+                takeover.previousReplayUntil());
           }
         };
 
@@ -190,6 +215,7 @@ class ReplayTest {
     retry();
 
     assertEquals(List.of(1L, 2L, 3L, 4L), runs);
+    assertEquals(List.of("start 1 to 4", "end 5"), replays);
   }
 
   @Test
@@ -209,6 +235,7 @@ class ReplayTest {
     deliver(3);
 
     assertEquals(List.of(1L, 3L), runs);
+    assertEquals(List.of(), replays);
   }
 
   @Test
@@ -226,6 +253,7 @@ class ReplayTest {
     retry();
 
     assertEquals(List.of(1L, 2L, 3L, 4L), runs);
+    assertEquals(List.of("start 1 to 4", "end 4"), replays);
   }
 
   @Test
@@ -242,6 +270,7 @@ class ReplayTest {
     retry();
 
     assertEquals(List.of(1L, 2L, 3L, 4L), runs);
+    assertEquals(List.of("start 1 to 4", "end 4"), replays);
   }
 
   @Test
@@ -297,6 +326,7 @@ class ReplayTest {
     retry();
 
     assertEquals(List.of(1L, 2L, 3L, 4L), runs);
+    assertEquals(List.of("start 1 to 4", "end 4"), replays);
   }
 
   /** Until the real owner stores something, it doesn't notice that it lost its epoch. */
@@ -320,6 +350,7 @@ class ReplayTest {
     assertThrows(FallbackException.class, () -> owner.arrived(event(4), () -> handle(4)));
 
     assertNothingToRetry();
+    assertEquals(List.of("start 1 to 4"), replays);
   }
 
   /** It read progress 2 and then froze, while the real owner carried on. */
@@ -449,7 +480,7 @@ class ReplayTest {
 
   private PartitionOwner takeOver(HoldStore version, LongSupplier savedProgress) {
     return PartitionOwner.takeOver(
-        version, PARTITION, savedProgress, this::saveProgress, SETTINGS, (full, held) -> {});
+        version, PARTITION, savedProgress, this::saveProgress, SETTINGS, listener);
   }
 
   /** Delivers what the topic still has, up to a position, and saves progress after each event. */

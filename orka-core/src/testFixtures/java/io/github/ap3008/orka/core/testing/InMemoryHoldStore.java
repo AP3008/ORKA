@@ -98,6 +98,7 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
   @Override
   public synchronized Takeover takeOver(GroupPartition id, long epoch, long savedProgress) {
     var partition = checkEpoch(id, epoch);
+    var previousReplayUntil = partition.replayUntil;
     if (!partition.events.isEmpty() && partition.events.lastKey() > savedProgress) {
       partition.replayUntil = partition.events.lastKey();
     } else if (partition.replayUntil != null && partition.replayUntil < savedProgress) {
@@ -111,7 +112,8 @@ public final class InMemoryHoldStore implements HoldStore, LeaseStore, OperatorS
         partition.holds.keySet().stream().map(ByteBuffer::array).toList(),
         Set.copyOf(partition.events.tailMap(savedProgress).keySet()),
         heldEvents(partition),
-        partition.replayUntil);
+        partition.replayUntil,
+        previousReplayUntil);
   }
 
   @Override

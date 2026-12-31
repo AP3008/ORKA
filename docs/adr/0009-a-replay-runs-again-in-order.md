@@ -10,6 +10,7 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 - **Pausing:** the partition is marked as replaying up to its highest stored event. Until the owner passes that point, workers claim none of its keys. Otherwise a held event could run before the older events being replayed.
 - **Taking leases away:** the takeover also ends every lease of the partition. A retry that was running then is not recorded, even if it reports back after the replay is over, and its event runs again in its place.
 - **Ending:** when the owner has processed the event at or past that point, it saves progress up to that event, and then clears the mark. A new owner also clears it if the progress is already past it.
+- **Logging it:** ORKA logs one INFO line when it sets the mark and one when the mark is cleared, with group, topic, partition and position. A takeover returns the mark as it was before, so an owner that only goes on with a replay, after a crash or a rebalance, logs no second start. The two lines can come from different instances.
 
 ## Why these steps
 
@@ -23,6 +24,8 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 
 - Every held event costs one extra progress save in Kafka, and so does the end of a replay. Healthy events cost nothing.
 - Deleting and recreating a topic while events are held is not supported. Drain the holds first.
+- The start and end lines are about ORKA's part of a replay. It normally ends at the highest stored event, which can be before the position the group had reached. If no event is stored past the new progress, everything runs again without ORKA's help, and it logs nothing.
+- If progress is moved back again before a replay is over, that counts as the same replay, with no second start line. A line can be missing if the instance dies, or the store's answer is lost, right after the mark was changed.
 - Moving progress back to exactly the highest stored event looks like a crash. If that event was handled, it is skipped, and the later ones run again.
 - Seeking to exactly the last position offered looks like the fallback. The owner stays in place and an event already stored can be left out.
 - In the starter, a partition is taken over when its first event arrives. A mark that a new owner has to clear stays until then.

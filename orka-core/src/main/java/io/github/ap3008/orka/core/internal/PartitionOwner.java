@@ -32,16 +32,36 @@ public final class PartitionOwner {
     void handle() throws Exception;
   }
 
-  /** Learns that a partition is running out of room. */
+  /**
+   * Learns what is worth telling the team. Every method runs on the thread that consumes the
+   * partition and must not throw.
+   */
   @FunctionalInterface
-  public interface LimitListener {
+  public interface Listener {
 
     /**
      * The partition holds at least 80% of the events it may hold. Called once by each owner, and
-     * again only after the owner has counted less than 80%. Runs on the thread that consumes the
-     * partition and must not throw.
+     * again only after the owner has counted less than 80%.
      */
     void almostFull(GroupPartition partition, int heldEvents);
+
+    /**
+     * Someone moved progress back, and the store now knows about it. Not called for a replay that
+     * this owner only goes on with.
+     *
+     * @param from the saved progress
+     * @param until the position of the event that ends the replay
+     */
+    default void replayStarted(GroupPartition partition, long from, long until) {}
+
+    /**
+     * Workers may claim the partition's keys again. The replay may have been started by another
+     * owner.
+     *
+     * @param position the event that ended the replay, or the saved progress if that was already
+     *     past the end when this owner took over
+     */
+    default void replayEnded(GroupPartition partition, long position) {}
   }
 
   /**
@@ -68,7 +88,7 @@ public final class PartitionOwner {
   private final GroupPartition partition;
   private final LongConsumer saveProgress;
   private final RetrySettings settings;
-  private final LimitListener limitListener;
+  private final Listener listener;
 
   /** 80% of the limit, rounded up. */
   private final int almostFullAt;
@@ -98,14 +118,14 @@ public final class PartitionOwner {
       GroupPartition partition,
       LongConsumer saveProgress,
       RetrySettings settings,
-      LimitListener limitListener,
+      Listener listener,
       long epoch,
       HoldStore.Takeover takeover) {
     this.store = store;
     this.partition = partition;
     this.saveProgress = saveProgress;
     this.settings = settings;
-    this.limitListener = limitListener;
+    this.listener = listener;
     this.almostFullAt = (int) Math.ceilDiv(settings.maxHeldPerPartition() * 4L, 5);
     this.epoch = epoch;
     this.storedPositions = Set.copyOf(takeover.storedPositions());
@@ -132,13 +152,20 @@ public final class PartitionOwner {
       LongSupplier savedProgress,
       LongConsumer saveProgress,
       RetrySettings settings,
-      LimitListener limitListener) {
+      Listener listener) {
     return orFallback(
         () -> {
           long epoch = store.raiseEpoch(partition);
-          var takeover = store.takeOver(partition, epoch, savedProgress.getAsLong());
+          long from = savedProgress.getAsLong();
+          var takeover = store.takeOver(partition, epoch, from);
+          Long until = takeover.replayUntil();
+          if (until != null && takeover.previousReplayUntil() == null) {
+            listener.replayStarted(partition, from, until);
+          } else if (until == null && takeover.previousReplayUntil() != null) {
+            listener.replayEnded(partition, from);
+          }
           return new PartitionOwner(
-              store, partition, saveProgress, settings, limitListener, epoch, takeover);
+              store, partition, saveProgress, settings, listener, epoch, takeover);
         },
         "Could not take over " + partition);
   }
@@ -161,6 +188,7 @@ public final class PartitionOwner {
     if (replayUntil != null && event.position() >= replayUntil) {
       endReplay(event.position());
       replayUntil = null;
+      listener.replayEnded(partition, event.position());
     }
   }
 
@@ -259,7 +287,7 @@ public final class PartitionOwner {
     boolean report = held >= almostFullAt && !reportedAlmostFull;
     reportedAlmostFull = held >= almostFullAt;
     if (report) {
-      limitListener.almostFull(partition, held);
+      listener.almostFull(partition, held);
     }
   }
 

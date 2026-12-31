@@ -47,6 +47,29 @@ final class OrderedRetryListener<K, V>
   private static final LogAccessor LOG =
       new LogAccessor(LogFactory.getLog(OrderedRetryListener.class));
 
+  private static final PartitionOwner.Listener LOGGING =
+      new PartitionOwner.Listener() {
+        @Override
+        public void almostFull(GroupPartition partition, int heldEvents) {
+          LOG.warn(() ->
+              "ORKA holds %d events on %s, at least 80%% of the partition limit."
+                  .formatted(heldEvents, partition));
+        }
+
+        @Override
+        public void replayStarted(GroupPartition partition, long from, long until) {
+          LOG.info(() ->
+              "ORKA started the replay of %s from position %d up to position %d."
+                  .formatted(partition, from, until));
+        }
+
+        @Override
+        public void replayEnded(GroupPartition partition, long position) {
+          LOG.info(
+              () -> "ORKA ended the replay of %s at position %d.".formatted(partition, position));
+        }
+      };
+
   private static final class Assignment {
     final PartitionOwner owner;
     long lastPosition;
@@ -154,10 +177,7 @@ final class OrderedRetryListener<K, V>
         () -> savedProgress(partition, first, consumer),
         position -> saveProgress(partition, position, consumer),
         retries,
-        (almostFull, heldEvents) ->
-            LOG.warn(() ->
-                "ORKA holds %d events on %s, at least 80%% of the partition limit."
-                    .formatted(heldEvents, almostFull)));
+        LOGGING);
   }
 
   /**

@@ -54,7 +54,7 @@ class SafeguardTest {
           public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
             assertEquals(progress, savedProgress);
             var takeover = super.takeOver(partition, epoch, savedProgress);
-            return new Takeover(takeover.heldKeys(), Set.of(), takeover.heldEvents(), null);
+            return new Takeover(takeover.heldKeys(), Set.of(), takeover.heldEvents(), null, null);
           }
         };
 

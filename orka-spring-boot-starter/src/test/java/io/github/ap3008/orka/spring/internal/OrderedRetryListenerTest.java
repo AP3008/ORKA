@@ -66,7 +66,7 @@ class OrderedRetryListenerTest {
   void nothingIsHeld() {
     when(store.raiseEpoch(any())).thenReturn(1L);
     when(store.takeOver(any(), anyLong(), anyLong()))
-        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null));
+        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null, null));
   }
 
   /**
@@ -162,7 +162,7 @@ class OrderedRetryListenerTest {
   @Test
   void takesOverOnlyForALowerPositionDuringFallback() {
     when(store.takeOver(any(), anyLong(), anyLong()))
-        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, 10L));
+        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, 10L, null));
     doThrow(new IllegalStateException()).when(store).endReplay(any(), anyLong());
 
     deliver(5);

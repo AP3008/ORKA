@@ -78,7 +78,7 @@ class ConversionFailureTest {
   @BeforeEach
   void nothingIsHeld() {
     when(store.takeOver(any(), anyLong(), anyLong()))
-        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null));
+        .thenReturn(new HoldStore.Takeover(List.of(), Set.of(), 0, null, null));
   }
 
   /**
