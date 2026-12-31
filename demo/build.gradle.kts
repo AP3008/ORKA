@@ -14,3 +14,10 @@ dependencies {
     "integrationTestImplementation"(libs.testcontainers.kafka)
     "integrationTestImplementation"(libs.testcontainers.postgresql)
 }
+
+tasks.named<Test>("integrationTest") {
+    systemProperty("demo.classpath", classpath.asPath)
+    systemProperty("junit.jupiter.execution.parallel.enabled", "true")
+    systemProperty("junit.jupiter.execution.parallel.config.strategy", "fixed")
+    systemProperty("junit.jupiter.execution.parallel.config.fixed.parallelism", "5")
+}

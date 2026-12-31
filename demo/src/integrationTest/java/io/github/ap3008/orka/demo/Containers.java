@@ -4,10 +4,12 @@ import io.github.ap3008.orka.core.testing.TestVersions;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Profile;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Starts Kafka and PostgreSQL and points the demo app at them. */
+@Profile("!crash")
 @TestConfiguration(proxyBeanMethods = false)
 class Containers {
 
