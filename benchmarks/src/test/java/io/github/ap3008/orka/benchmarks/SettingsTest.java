@@ -158,6 +158,28 @@ class SettingsTest {
     assertEquals(Settings.of(size).customers(), search.customers());
   }
 
+  /** Otherwise one setup would catch up on more than the other, or on failures. */
+  @ParameterizedTest
+  @ValueSource(strings = {"smoke", "trial", "full"})
+  void bothSetupsOfACostRunGetTheSameTrafficWithoutFailures(String size) {
+    var load = Map.of("eventsPerSecond", "100");
+    var changes = new HashMap<>(load);
+    changes.putAll(Benchmark.catchUpSettings(size));
+    var a = Benchmark.settings(size, Setup.A, false, changes);
+
+    assertEquals(a, Benchmark.settings(size, Setup.E, false, changes));
+    assertEquals(0, a.failureSeconds());
+    assertEquals(List.of(), a.namesOfFailingCustomers());
+  }
+
+  /** A machine that gets slower must not always slow the same setup. */
+  @Test
+  void costRunsTakeTurnsInTheOrderAEEA() {
+    assertEquals(List.of(Setup.A, Setup.E), CostRuns.pair(0));
+    assertEquals(List.of(Setup.E, Setup.A), CostRuns.pair(1));
+    assertEquals(List.of(Setup.A, Setup.E), CostRuns.pair(2));
+  }
+
   @Test
   void refusesSettingsThatCouldNotBeMeasured() {
     assertAll(

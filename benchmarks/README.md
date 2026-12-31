@@ -51,6 +51,33 @@ Each job was a **trial run on a shared machine, not a headline result**. The tab
 | [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 1 | 54,951.9 | 45,383.7 | 130,089.0 | 10,000 |
 | [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 100 | 57,344.0 | 48,201.7 | 261.4 | 523 |
 
+## What ORKA costs (B3)
+
+Start **benchmarks** in GitHub Actions with scenario B3 and size `trial`. The other inputs don't apply. This is a **trial run on a shared machine, not a headline result**. On a dedicated machine, with a clean checkout:
+
+```sh
+./gradlew :benchmarks:run --args='full B3'
+```
+
+`smoke B3` takes a few minutes and only checks that everything works. The raw files and `report.md` go to a new folder, `benchmarks/results/<time>-<size>-B3`. To write the report again: `./gradlew :benchmarks:run --args='report B3 results/<folder>'`.
+
+It compares `E` with `A` while nothing fails. Every run is a process of its own with a new Kafka and PostgreSQL. A and E take turns in pairs, in the order A, E, E, A and so on, so that a drift of the machine doesn't always hit the same one. `smoke` has 2 pairs, `trial` 6 and `full` 10, of each of the first two kinds of run:
+
+1. **Throughput while catching up on a backlog.** The listeners start only when Kafka has every event, so the generator is idle. The backlog is what A handles in 150 seconds at its highest sustained load (`smoke`: 50,000 events), and the same for A and E. The throughput is counted after the first fifth of the backlog, until the first partition runs empty. After that, the partition with the busiest customer would decide it alone. The raw file has the length of that window. A run whose window is shorter than a tenth of `measuredSeconds`, which is 24 seconds in `trial`, is refused.
+2. **The same load for both**, 50% of A's highest sustained load (`smoke`: 100 events/s), for the delays, CPU time and memory.
+3. **Costs per event**, once: one event at a time in a small app of its own, whose handler doesn't use the database.
+
+**Never compare the first number with A's maximum in B1 and B2.** That one is the highest load a setup sustains, with the generator taking its share of the machine. Its search stops at steps of 5%, so it can't tell a loss of 2.9% from one of 5%. While catching up, polls are full, so Spring saves progress less often per event.
+
+The lost throughput is (A − E) / A for each pair, and the verdict uses the median of the pairs, unrounded: up to 3% is "goal met", less than 10% is "above goal", and 10% or more is "stop and rethink". The report shows every pair. It says so when they are further apart than the difference between A and E, and when they don't agree on the verdict.
+
+What the numbers include:
+
+- **CPU time** and **allocation** are those of the process from the end of the warm-up until the last event is handled, divided by the events. The generator's thread and its Kafka producer's thread are taken out and shown apart. The rest counts as the app's: also threads that have ended, the JIT compiler, the benchmark's own bookkeeping, and garbage collection, which cleans up after the generator too.
+- **Heap** is what is left after a full garbage collection, once every event is handled. It includes the generator and the bookkeeping, so the difference in percent looks smaller than it is.
+- The demo app has **no Micrometer registry**, as in every other benchmark. With one, ORKA also queries the database for its gauges every 30 seconds.
+- Per event, only the consumer thread is counted, from the poll that returns the event to the next poll: calls that save progress at the Kafka client, and statements, commits and rollbacks at JDBC. ORKA's workers and the takeover of the partition aren't in it.
+
 ## Choosing the load
 
 `trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:

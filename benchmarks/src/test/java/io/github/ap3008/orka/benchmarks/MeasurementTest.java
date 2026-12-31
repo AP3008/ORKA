@@ -1,8 +1,10 @@
 package io.github.ap3008.orka.benchmarks;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.demo.HandlerRun;
 import io.github.ap3008.orka.demo.PaymentEvent;
@@ -221,6 +223,56 @@ class MeasurementTest {
     assertEquals(first, sent(1));
     assertNotEquals(first, sent(2));
   }
+
+  /**
+   * Ten events, two of them warm-up. Partition 0 gets its last event handled 3 s after the warm-up
+   * ended, and what follows belongs to partition 1 alone, so it doesn't count.
+   */
+  @Test
+  void throughputIsMeasuredUntilTheFirstPartitionIsEmpty() {
+    var settings = Settings.of("smoke");
+    var backlog = new Backlog(Map.of(0, 3L, 1, 7L), settings);
+    var partitions = List.of(0, 1, 1, 0, 1, 0, 1, 1, 1, 1);
+    for (int i = 0; i < partitions.size(); i++) {
+      assertEquals(i <= 5, backlog.summary() == null);
+      backlog.handled(partitions.get(i), Duration.ofMillis(750L * i).toNanos());
+    }
+
+    var summary = backlog.summary();
+    assertEquals(new Backlog.Summary(10, 4, 3_000, 800), summary);
+    assertEquals(4 / 3.0, summary.eventsPerSecond(), 0.001);
+    assertFalse(summary.tooShort());
+  }
+
+  /** Skewed keys can empty a partition before or soon after the warm-up is over. */
+  @Test
+  void aWindowThatIsTooShortIsMarked() {
+    var early = new Backlog(Map.of(0, 1L, 1, 9L), Settings.of("smoke"));
+    early.handled(0, 0);
+    assertTrue(early.summary().tooShort());
+
+    assertTrue(new Backlog.Summary(10, 4, 799, 800).tooShort());
+    assertFalse(new Backlog.Summary(10, 4, 800, 800).tooShort());
+  }
+
+  /** The app may allocate on threads that end before the measurement does. */
+  @Test
+  void allocationIncludesThreadsThatEndedButNotTheGenerator() throws Exception {
+    var meter = new Usage.Meter();
+    meter.start();
+    var ofGenerator = new byte[50_000_000];
+    var thread = new Thread(() -> sink = new byte[20_000_000]);
+    thread.start();
+    thread.join();
+    var usage = meter.stop(ofGenerator.length);
+
+    assertTrue(usage.generatorAllocatedBytes() >= 50_000_000);
+    assertTrue(usage.appAllocatedBytes() >= 20_000_000, usage.toString());
+    assertTrue(usage.appAllocatedBytes() < 50_000_000, usage.toString());
+    assertTrue(usage.heapAfterGcBytes() > 0);
+  }
+
+  private static volatile byte[] sink;
 
   private List<String> sent(long seed) throws Exception {
     var sent = new ArrayList<String>();
