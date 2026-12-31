@@ -19,6 +19,10 @@ public final class Benchmark {
 
   /** The arguments are in {@code benchmarks/README.md}. */
   public static void main(String[] args) throws Exception {
+    if (args.length == 2 && args[0].equals("report")) {
+      Report.write(Path.of(args[1]));
+      return;
+    }
     var words = new ArrayList<>(List.of(args));
     var search = words.remove(FIND_MAXIMUM);
     if (words.size() < 2) {
@@ -80,6 +84,17 @@ public final class Benchmark {
                 maximum)
             .write(RESULTS);
     System.out.println("Wrote benchmarks/" + file);
+    if (setup == Setup.E
+        && runs.stream()
+            .anyMatch(r ->
+                r.outcome().holds().lost() > 0
+                    || r.outcome().healthy().counts().outOfOrder()
+                            + r.outcome().failing().counts().outOfOrder()
+                            + r.outcome().warmUp().outOfOrder()
+                        > 0)) {
+      throw new IllegalStateException(
+          "Setup E lost events or ran them out of order. Inspect the result file.");
+    }
   }
 
   /** The size, then what a search changes, then what the caller changes. */

@@ -103,7 +103,28 @@ class SettingsTest {
     assertEquals(12, full.partitions());
     assertEquals(120, full.warmUpSeconds());
     assertEquals(300, full.measuredSeconds());
+    assertEquals(900, full.drainLimitSeconds());
     assertThrows(IllegalArgumentException.class, () -> Settings.of("huge"));
+  }
+
+  @Test
+  void trialLeavesTimeForRecoveryAndMeasuresTheSameRanksInEverySetup() {
+    for (var setup : Setup.values()) {
+      var trial =
+          Benchmark.settings(
+              "trial",
+              setup,
+              false,
+              Map.of("firstFailingCustomer", "100", "failingCustomers", "2"));
+      assertEquals(60, trial.warmUpSeconds());
+      assertEquals(120, trial.measuredSeconds());
+      assertEquals(600, trial.drainLimitSeconds());
+      assertEquals(30, trial.failureStartSeconds());
+      assertEquals(setup == Setup.A ? 0 : 60, trial.failureSeconds());
+      assertEquals(List.of("customer-100", "customer-101"), trial.namesOfFailingCustomers());
+    }
+    assertRefused("firstFailingCustomer", "0", "rank");
+    assertRefused("firstFailingCustomer", "101", "100 customers");
   }
 
   @Test
@@ -127,7 +148,7 @@ class SettingsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"smoke", "full"})
+  @ValueSource(strings = {"smoke", "trial", "full"})
   void aSearchHasShortStepsWithoutFailures(String size) {
     var search = Benchmark.settings(size, Setup.E, true, Map.of("eventsPerSecond", "800"));
 

@@ -15,4 +15,5 @@ record Outcome(
     boolean gaveUp,
     Counts warmUp,
     Group healthy,
-    Group failing) {}
+    Group failing,
+    HoldSamples.Summary holds) {}

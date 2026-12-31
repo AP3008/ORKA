@@ -144,6 +144,7 @@ class ResultTest {
     var file = result(COMMIT, setup, SMOKE, application, outcome(), null).write(folder);
 
     var json = Result.JSON.readTree(file);
+    assertEquals("OFF", json.at("/application/logging.level.root").asString());
     assertEquals(setup.toString(), json.at("/setup").asString());
     assertEquals(setup, Result.JSON.readValue(file, Result.class).setup());
     var retrySettings = new TreeMap<String, String>();

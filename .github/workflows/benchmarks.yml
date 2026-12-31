@@ -1,0 +1,56 @@
+name: benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        type: choice
+        options: [B1-B2]
+        required: true
+      setups:
+        description: Space-separated setups
+        type: string
+        default: A B-growing B-fixed C D E
+        required: true
+      failure:
+        description: Seconds before failure
+        type: choice
+        options: ['0', '1']
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 250
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - shell: bash
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          SETUPS: ${{ inputs.setups }}
+          FAILURE: ${{ inputs.failure }}
+        run: |
+          [[ "$SCENARIO" == B1-B2 ]]
+          read -ra setups <<< "$SETUPS"
+          bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
+          sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: comparison-${{ inputs.failure }}
+          path: benchmarks/results/
+          if-no-files-found: error

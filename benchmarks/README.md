@@ -21,11 +21,39 @@ One run sends generated traffic to one setup and writes one JSON file with every
 | Size | Customers | Partitions | Warm-up | Measured |
 |---|---|---|---|---|
 | `smoke` | 100 | 3 | 2 s | 8 s |
+| `trial` | 10,000 | 12 | 1 min | 2 min |
 | `full` | 10,000 | 12 | 2 min | 5 min |
+
+## Comparing delay and order (B1 and B2)
+
+Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
+
+On a dedicated benchmark machine, from the repository root with a clean checkout and empty `benchmarks/results`, run five rounds with the full timings (failure starts 60 seconds into measurement, with up to 900 seconds to drain after sending). Archive the results outside the checkout before changing the failure delay and running again.
+
+```sh
+bash benchmarks/compare.sh full 0 A B-growing B-fixed C D E
+```
+
+The artifact has the search under `search` and the individual runs, Markdown and SVG under `comparison`. Regenerate both reports from just that directory with `./gradlew :benchmarks:run --args='report results/comparison'` after placing it under `benchmarks/results`.
+
+For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99 with its range. Round delays to tenths of a millisecond and counts per million to whole numbers after aggregation. A positive value that would round to zero is shown as less than the smallest displayed unit. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
+
+### When the busiest customer fails
+
+In [both trials on `50e652e`](https://github.com/AP3008/ORKA/actions/runs/52919009341), ORKA reached the 10,000-event limit in every run with the busiest customer failing. The next event that needs holding [stops that partition](../docs/adr/0010-stop-the-partition-at-the-hold-limit.md). Healthy customers there waited longer than with either Spring blocking retry. With the medium-traffic customer failing, E had lower healthy p99 than both blocking retries.
+
+Each job was a **trial run on a shared machine, not a headline result**. The table shows median healthy p99 in milliseconds across three runs and the largest sampled hold count. B-growing, B-fixed and E all had zero dropped, unfinished, out-of-order and repeated events. The two-second samples measure held events, not stop durations, and can miss brief peaks. The linked reports include ranges and all six setups.
+
+| Failure | Events/s | Rank | B-growing | B-fixed | E | E peak held |
+|---|---:|---:|---:|---:|---:|---:|
+| [Instant](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18319040365) | 6,250 | 1 | 48,955.4 | 46,137.3 | 140,640.3 | 10,000 |
+| [Instant](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18319040365) | 6,250 | 100 | 51,183.6 | 48,332.8 | 94.0 | 467 |
+| [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 1 | 54,951.9 | 45,383.7 | 130,089.0 | 10,000 |
+| [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 100 | 57,344.0 | 48,201.7 | 261.4 | 523 |
 
 ## Choosing the load
 
-`full` has no load of its own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
+`trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
 
 ```sh
 ./gradlew :benchmarks:run --args='find-maximum full A'
@@ -50,6 +78,7 @@ These differ from the defaults for every setup:
 
 | Setting | Value | Default | Reason |
 |---|---|---|---|
+| `logging.level.root` | `OFF` | `INFO` | Keep event data out of the logs and avoid timing console output. A real app that logs every failure pays for that work. |
 | `spring.kafka.listener.concurrency` | `consumerThreads` | 1 | One thread per partition |
 | `spring.datasource.hikari.maximum-pool-size` | `connectionPool`, 20 | 10 | More than the 12 consumer threads of `full`, so that they don't wait for a connection. In `D`, more threads than that share it. |
 | `spring.kafka.consumer.auto-offset-reset` | `earliest` | `latest` | No event is missed if it is sent before a consumer has a position |
@@ -86,9 +115,11 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 
 - **Delay** runs from the time an event was *scheduled* to be sent, to the end of its first successful run. The schedule is fixed at the start, so a stall can't hide its own cost by holding up the generator.
 - Events of the warm-up are counted but aren't in any histogram. An event belongs to the warm-up if it was scheduled in it.
-- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The busiest customers fail. The same customers form the group in `A`, so its healthy customers are the same ones.
+- Failing and healthy customers are measured separately. A failing customer's events are all in the failing group, also those from before and after the failure. The first failing customer is rank `firstFailingCustomer` (default 1, the busiest), followed by consecutive ranks. The same customers form the group in `A`, so its healthy customers are the same ones.
 - `dropped` events never succeeded and never will: Kafka's saved progress is past all events, and `A`, `B-growing`, `B-fixed` and `C` keep a failed event nowhere else. The run ends as soon as that is so. If `failedSends` isn't 0, the runner can't be sure of it, waits until it gives up, and counts them as `unfinished`.
-- `unfinished` events hadn't succeeded when the runner gave up. They may be lost or only slow, and in `D` and `E` the runner can't tell which. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- `unfinished` events hadn't succeeded when the runner gave up. In `D` the runner cannot tell lost from slow. `gaveUp` says that it happened, and `drainLimitSeconds` how long the runner waited.
+- E samples the number of `HELD` rows in `orka.held_event` by partition every two seconds. `holds.peakHeld` is the largest sample across partitions. Compare it with the listener’s `maxHeldPerPartition`. A short spike can fall between samples.
+- If E times out, the runner stops the listeners and workers and counts any successes during shutdown. It checks unfinished offsets, including warm-up, against the held rows and Kafka’s saved progress and end offsets on the fresh topic. Held events count once, even if Kafka could deliver them again. Remaining events at or beyond progress are pending in Kafka. Anything else, including a missing send, counts as lost. The job stops after saving the raw file if E loses an event or runs one out of order.
 - The delay of `dropped` and `unfinished` events is **missing** from the histogram. Never quote a delay without those two counts.
 - `outOfOrder` events started their first run, successful or not, before an earlier event of the same customer had succeeded. Earlier events that never succeeded are left out of this, or one dropped event would put all later ones of its customer out of order. So the count can be lower than the number of times ORKA's guarantee of order per key is broken: that guarantee doesn't allow a drop either.
 - `repeats` are successful runs of an event that had already succeeded. They don't change its delay. The run ends once nothing is unfinished, so later repeats aren't counted.
