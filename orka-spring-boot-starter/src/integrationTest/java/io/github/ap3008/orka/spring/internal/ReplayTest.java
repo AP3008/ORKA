@@ -13,6 +13,7 @@ import io.github.ap3008.orka.spring.OrkaOperations;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -91,9 +92,10 @@ class ReplayTest {
             new DriverManagerDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword()));
     jdbc.execute(
-        "create table runs (id bigserial, topic text, instance text, partition int, key text,"
-            + " position bigint, worker boolean, started timestamptz default clock_timestamp(),"
-            + " finished timestamptz, succeeded boolean default false)");
+        "create sequence moments; create table runs (topic text, instance text, partition int,"
+            + " key text, position bigint, worker boolean,"
+            + " started bigint default nextval('moments'), finished bigint,"
+            + " succeeded boolean default false)");
   }
 
   @AfterAll
@@ -221,7 +223,7 @@ class ReplayTest {
     }
     assertThat(
             jdbc.update(
-                "update runs set finished = clock_timestamp() where topic = ? and finished is null",
+                "update runs set finished = nextval('moments') where topic = ? and finished is null",
                 topic))
         .isEqualTo(1);
     assertThat(replaying()).containsExactly(0);
@@ -385,7 +387,7 @@ class ReplayTest {
   private List<String> order(String instance, int partition) {
     return jdbc.queryForList(
         "select position || case when worker then ' worker' else ' consumer' end from runs"
-            + " where topic = ? and instance = ? and partition = ? order by id",
+            + " where topic = ? and instance = ? and partition = ? order by started",
         String.class,
         topic,
         instance,
@@ -403,12 +405,12 @@ class ReplayTest {
   private void assertInOrder() {
     var history =
         jdbc.query(
-            "select * from runs where topic = ? order by id",
+            "select * from runs where topic = ? order by started",
             (row, number) ->
                 new OrderChecker.Run(
                     new Event(row.getString("key"), row.getLong("position")),
-                    row.getTimestamp("started").toInstant(),
-                    row.getTimestamp("finished").toInstant(),
+                    Instant.ofEpochMilli(row.getLong("started")),
+                    Instant.ofEpochMilli(row.getLong("finished")),
                     row.getBoolean("succeeded"),
                     false),
             topic);
@@ -465,7 +467,10 @@ class ReplayTest {
         .toArray(String[]::new);
   }
 
-  /** Writes its runs to PostgreSQL, where they survive a SIGKILL. */
+  /**
+   * Writes its runs to PostgreSQL, where they survive a SIGKILL. A sequence orders them, because a
+   * clock can step back between the start and the finish of a run.
+   */
   @SpringBootConfiguration
   @EnableAutoConfiguration
   static class App {
@@ -500,7 +505,7 @@ class ReplayTest {
       var run =
           jdbc.queryForObject(
               "insert into runs (topic, instance, partition, key, position, worker)"
-                  + " values (?, ?, ?, ?, ?, ?) returning id",
+                  + " values (?, ?, ?, ?, ?, ?) returning started",
               Long.class,
               record.topic(),
               instance,
@@ -519,7 +524,7 @@ class ReplayTest {
         succeeded = true;
       } finally {
         jdbc.update(
-            "update runs set finished = clock_timestamp(), succeeded = ? where id = ?",
+            "update runs set finished = nextval('moments'), succeeded = ? where started = ?",
             succeeded,
             run);
       }
