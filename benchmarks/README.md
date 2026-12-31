@@ -38,6 +38,19 @@ The artifact has the search under `search` and the individual runs, Markdown and
 
 For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99 with its range. Round delays to tenths of a millisecond and counts per million to whole numbers after aggregation. A positive value that would round to zero is shown as less than the smallest displayed unit. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
 
+### When the busiest customer fails
+
+In [both trials on `50e652e`](https://github.com/AP3008/ORKA/actions/runs/52919009341), ORKA reached the 10,000-event limit in every run with the busiest customer failing. The next event that needs holding [stops that partition](../docs/adr/0010-stop-the-partition-at-the-hold-limit.md). Healthy customers there waited longer than with either Spring blocking retry. With the medium-traffic customer failing, E had lower healthy p99 than both blocking retries.
+
+Each job was a **trial run on a shared machine, not a headline result**. The table shows median healthy p99 in milliseconds across three runs and the largest sampled hold count. B-growing, B-fixed and E all had zero dropped, unfinished, out-of-order and repeated events. The two-second samples measure held events, not stop durations, and can miss brief peaks. The linked reports include ranges and all six setups.
+
+| Failure | Events/s | Rank | B-growing | B-fixed | E | E peak held |
+|---|---:|---:|---:|---:|---:|---:|
+| [Instant](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18319040365) | 6,250 | 1 | 48,955.4 | 46,137.3 | 140,640.3 | 10,000 |
+| [Instant](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18319040365) | 6,250 | 100 | 51,183.6 | 48,332.8 | 94.0 | 467 |
+| [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 1 | 54,951.9 | 45,383.7 | 130,089.0 | 10,000 |
+| [After 1 s](https://github.com/AP3008/ORKA/actions/runs/52919009341/artifacts/18317353517) | 6,000 | 100 | 57,344.0 | 48,201.7 | 261.4 | 523 |
+
 ## Choosing the load
 
 `trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
