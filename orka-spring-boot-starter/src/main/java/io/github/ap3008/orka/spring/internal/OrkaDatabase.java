@@ -108,7 +108,7 @@ final class OrkaDatabase {
     if (migrate) {
       createTables(dataSource);
     }
-    return new PostgresHoldStore(dataSource);
+    return new PostgresHoldStore(dataSource, beans.getBean(OrkaMetrics.class));
   }
 
   private DataSource findDataSource() {
@@ -213,7 +213,7 @@ final class OrkaDatabase {
     try {
       read(
           connection,
-          "select record_timestamp_type, record_leader_epoch"
+          "select started_at, record_timestamp_type, record_leader_epoch"
               + " from orka.partition_claim, orka.held_key, orka.held_event limit 0");
     } catch (SQLException e) {
       if (UNDEFINED_COLUMN.equals(e.getSQLState())) {

@@ -17,12 +17,15 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.annotation.AliasFor;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -62,7 +65,8 @@ class ListenerSettingsTest {
    * the app's configuration, and one gets its settings through an annotation of the app.
    */
   @Test
-  void everyListenerKeepsItsOwnSettings() {
+  @ExtendWith(OutputCaptureExtension.class)
+  void everyListenerUsesItsOwnLimitsAndWarnsWithoutMicrometer(CapturedOutput output) {
     var database = TestDatabase.create();
     app.withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class))
         .withPropertyValues(database.settings())
@@ -88,6 +92,7 @@ class ListenerSettingsTest {
           assertThat(firstWait(database, "defaults")).isBetween(0.8, 1.2);
           assertThat(firstWait(database, "composed")).isBetween(2880.0, 4320.0);
           assertThat(workers("defaults")).isEqualTo(4);
+          assertThat(output).contains("80%", "needs attention").doesNotContain("customer 0");
           assertThat(workers("configured")).isEqualTo(2);
           assertThat(workers("composed")).isEqualTo(1);
         });

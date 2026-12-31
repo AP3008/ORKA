@@ -40,6 +40,29 @@ class PostgresHoldStoreTest extends HoldStoreOwnerContract {
     TestDatabase.empty(database);
   }
 
+  /** G1. Neither a lost answer nor another event of the same key starts a second hold. */
+  @Test
+  void reportsOnlyOneStartForRepeatedAndFurtherEvents() {
+    var starts = new ArrayList<Long>();
+    var store =
+        new PostgresHoldStore(
+            database,
+            new PostgresHoldStore.Observer() {
+              @Override
+              public void started(
+                  GroupPartition partition, long offset, String type, boolean attention) {
+                starts.add(offset);
+              }
+            });
+    long epoch = store.raiseEpoch(PARTITION);
+    byte[] key = {1};
+    for (long offset : List.of(1L, 1L, 2L)) {
+      var event = new RawEvent(offset, 0, "CreateTime", null, key, null, List.of());
+      store.hold(PARTITION, epoch, key, event, "Failure", null);
+    }
+    assertEquals(List.of(1L), starts);
+  }
+
   @Test
   void g1EventWithA10KilobyteKeyIsHeld() throws SQLException {
     byte[] key = new byte[10_240];

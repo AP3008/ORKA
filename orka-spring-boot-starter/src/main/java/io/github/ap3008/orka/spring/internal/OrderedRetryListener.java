@@ -56,7 +56,7 @@ final class OrderedRetryListener<K, V>
     }
   }
 
-  private final FallbackErrorHandler fallback = new FallbackErrorHandler();
+  final FallbackErrorHandler fallback = new FallbackErrorHandler();
   private final HoldStore store;
   private final String group;
   private final RetrySettings retries;
@@ -154,7 +154,10 @@ final class OrderedRetryListener<K, V>
         () -> savedProgress(partition, first, consumer),
         position -> saveProgress(partition, position, consumer),
         retries,
-        (almostFull, heldEvents) -> {});
+        (almostFull, heldEvents) ->
+            LOG.warn(() ->
+                "ORKA holds %d events on %s, at least 80%% of the partition limit."
+                    .formatted(heldEvents, almostFull)));
   }
 
   /**
@@ -189,6 +192,15 @@ final class OrderedRetryListener<K, V>
    * @throws UnreadableEventException if the event could not be given to the handler (ADR 0006)
    */
   private void callHandler(ConsumerRecord<K, V> record, RawPartsHeader parts) throws Exception {
+    try {
+      invoke(record, parts);
+    } catch (Exception failure) {
+      LOG.debug(failure, "ORKA could not handle the event");
+      throw failure;
+    }
+  }
+
+  private void invoke(ConsumerRecord<K, V> record, RawPartsHeader parts) throws Exception {
     failIfUnreadable(parts.rawKey);
     failIfUnreadable(parts.rawValue);
     try {

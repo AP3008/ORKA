@@ -24,6 +24,7 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib" }
+micrometer-core = { module = "io.micrometer:micrometer-core", version = "1.18.1" }
 nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
 postgresql = { module = "org.postgresql:postgresql" }
 reactor-core = { module = "io.projectreactor:reactor-core" }

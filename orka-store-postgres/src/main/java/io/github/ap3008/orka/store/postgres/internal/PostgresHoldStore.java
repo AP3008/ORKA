@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 
@@ -49,10 +50,42 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   /** Few enough that the owner of their partition hardly waits, and no statement times out. */
   private static final int ROWS_PER_TRANSACTION = 500;
 
+  /** Sees only changes whose commit was acknowledged. */
+  public interface Observer {
+    default void started(
+        GroupPartition partition, long offset, String exceptionClass, boolean attention) {}
+
+    default void failed(
+        GroupPartition partition, long offset, String exceptionClass, boolean attention) {}
+
+    default void succeeded(GroupPartition partition) {}
+
+    default void lifted(GroupPartition partition, Duration duration) {}
+  }
+
+  private final Observer observer;
   private final DataSource dataSource;
 
   public PostgresHoldStore(DataSource dataSource) {
+    this(dataSource, new Observer() {});
+  }
+
+  public PostgresHoldStore(DataSource dataSource, Observer observer) {
+    this.observer = observer;
     this.dataSource = dataSource;
+  }
+
+  private void report(Consumer<Observer> change) {
+    try {
+      change.accept(observer);
+    } catch (RuntimeException ignored) {
+      return;
+    }
+  }
+
+  private static String exceptionClass(String error) {
+    int end = error.indexOf(':');
+    return end < 0 ? error : error.substring(0, end);
   }
 
   @Override
@@ -188,26 +221,31 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
       RawEvent event,
       String error,
       @Nullable Duration firstRetry) {
-    inTransaction(transaction -> {
-      lockClaim(transaction, partition, epoch);
-      boolean onHold = lockHold(transaction, partition, keyHash);
-      if (isStored(transaction, partition, event)) {
-        return false;
-      }
-      if (!onHold) {
-        transaction.update(
-            "insert into orka.held_key"
-                + " (group_id, topic, partition, key_hash, record_key, state, next_attempt_at)"
-                + " values (?, ?, ?, ?, ?, ?, now() + ? * interval '1 microsecond')",
-            partition,
-            keyHash,
-            event.key(),
-            firstRetry == null ? "NEEDS_ATTENTION" : "WAITING",
-            micros(firstRetry == null ? Duration.ZERO : firstRetry));
-      }
-      store(transaction, partition, keyHash, event, 1, error);
-      return true;
-    });
+    boolean started =
+        inTransaction(transaction -> {
+          lockClaim(transaction, partition, epoch);
+          boolean onHold = lockHold(transaction, partition, keyHash);
+          if (isStored(transaction, partition, event)) {
+            return false;
+          }
+          if (!onHold) {
+            transaction.update(
+                "insert into orka.held_key"
+                    + " (group_id, topic, partition, key_hash, record_key, state, next_attempt_at)"
+                    + " values (?, ?, ?, ?, ?, ?, now() + ? * interval '1 microsecond')",
+                partition,
+                keyHash,
+                event.key(),
+                firstRetry == null ? "NEEDS_ATTENTION" : "WAITING",
+                micros(firstRetry == null ? Duration.ZERO : firstRetry));
+          }
+          store(transaction, partition, keyHash, event, 1, error);
+          return !onHold;
+        });
+    if (started) {
+      report(
+          o -> o.started(partition, event.position(), exceptionClass(error), firstRetry == null));
+    }
   }
 
   /**
@@ -353,65 +391,95 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
 
   @Override
   public @Nullable Lease succeeded(Lease lease, @Nullable Duration leaseForNext) {
-    return inTransaction(
-            transaction -> Optional.ofNullable(succeeded(transaction, lease, leaseForNext)))
-        .orElse(null);
+    var result = inTransaction(transaction -> succeeded(transaction, lease, leaseForNext));
+    if (result.recorded()) {
+      report(o -> o.succeeded(lease.partition()));
+    }
+    result.duration().ifPresent(duration -> report(o -> o.lifted(lease.partition(), duration)));
+    return result.next();
   }
 
-  private static @Nullable Lease succeeded(
+  private record Success(boolean recorded, @Nullable Lease next, Optional<Duration> duration) {}
+
+  private static Optional<Duration> lift(
+      Transaction transaction, GroupPartition partition, byte[] keyHash) throws SQLException {
+    return transaction
+        .query(
+            "delete from orka.held_key"
+                + THIS_KEY
+                + " returning greatest(0, extract(epoch from clock_timestamp() - started_at) * 1000000)::bigint",
+            row -> Duration.of(row.getLong(1), ChronoUnit.MICROS),
+            partition,
+            keyHash)
+        .stream()
+        .findFirst();
+  }
+
+  private static Success succeeded(
       Transaction transaction, Lease lease, @Nullable Duration leaseForNext) throws SQLException {
     var partition = lease.partition();
     if (!lockLease(transaction, lease)) {
-      return null;
+      return new Success(false, null, Optional.empty());
     }
-    transaction.update(
-        "update orka.held_event set state = 'DONE', finished_at = now(), key_hash = null,"
-            + " record_key = null, record_value = null, record_headers = null,"
-            + " record_timestamp = null, record_timestamp_type = null,"
-            + " record_leader_epoch = null, last_error = null"
-            + THIS_PARTITION
-            + " and record_offset = ? and state = 'HELD'",
-        partition,
-        lease.event().position());
+    boolean recorded =
+        transaction.update(
+                "update orka.held_event set state = 'DONE', finished_at = now(), key_hash = null,"
+                    + " record_key = null, record_value = null, record_headers = null,"
+                    + " record_timestamp = null, record_timestamp_type = null,"
+                    + " record_leader_epoch = null, last_error = null"
+                    + THIS_PARTITION
+                    + " and record_offset = ? and state = 'HELD'",
+                partition,
+                lease.event().position())
+            == 1;
     var oldest = oldestHeld(transaction, partition, lease.keyHash());
     if (oldest.isEmpty()) {
-      transaction.update("delete from orka.held_key" + THIS_KEY, partition, lease.keyHash());
-      return null;
+      return new Success(recorded, null, lift(transaction, partition, lease.keyHash()));
     }
     if (leaseForNext == null) {
       giveUp(transaction, lease, Duration.ZERO);
-      return null;
+      return new Success(recorded, null, Optional.empty());
     }
     extend(transaction, lease, leaseForNext);
     var next = oldest.get(0);
-    return new Lease(partition, lease.keyHash(), lease.token(), next.event(), next.attempts());
+    return new Success(
+        recorded,
+        new Lease(partition, lease.keyHash(), lease.token(), next.event(), next.attempts()),
+        Optional.empty());
   }
 
   @Override
   public void failed(Lease lease, String error, @Nullable Duration delay) {
-    inTransaction(transaction -> {
-      boolean current = lockLease(transaction, lease);
-      if (current) {
-        transaction.update(
-            "update orka.held_event set attempts = attempts + 1, last_error = ?"
-                + THIS_PARTITION
-                + " and record_offset = ? and state = 'HELD'",
-            error,
-            lease.partition(),
-            lease.event().position());
-        if (delay == null) {
-          transaction.update(
-              "update orka.held_key set lease_token = null, lease_until = null,"
-                  + " state = 'NEEDS_ATTENTION'"
-                  + THIS_KEY,
-              lease.partition(),
-              lease.keyHash());
-        } else {
-          giveUp(transaction, lease, delay);
-        }
-      }
-      return current;
-    });
+    boolean recorded =
+        inTransaction(transaction -> {
+          if (!lockLease(transaction, lease)) {
+            return false;
+          }
+          int updated =
+              transaction.update(
+                  "update orka.held_event set attempts = attempts + 1, last_error = ?"
+                      + THIS_PARTITION
+                      + " and record_offset = ? and state = 'HELD'",
+                  error,
+                  lease.partition(),
+                  lease.event().position());
+          if (delay == null) {
+            transaction.update(
+                "update orka.held_key set lease_token = null, lease_until = null,"
+                    + " state = 'NEEDS_ATTENTION'"
+                    + THIS_KEY,
+                lease.partition(),
+                lease.keyHash());
+          } else {
+            giveUp(transaction, lease, delay);
+          }
+          return updated == 1;
+        });
+    if (recorded) {
+      report(o ->
+          o.failed(
+              lease.partition(), lease.event().position(), exceptionClass(error), delay == null));
+    }
   }
 
   /** Locks the key's hold, unless the lease is lost. */
@@ -506,6 +574,48 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
             after == null ? new byte[0] : after.keyHash(),
             onlyNeedsAttention,
             limit));
+  }
+
+  /**
+   * One group and topic. Waiting and attention count keys, events counts held events, seconds is
+   * the oldest event's age and fullest is the largest partition count.
+   */
+  public record Held(
+      String group,
+      String topic,
+      long waiting,
+      long attention,
+      long events,
+      double seconds,
+      long fullest) {}
+
+  /** Reads all groups and topics with holds in one snapshot, without locking their keys. */
+  public List<Held> held() {
+    return inTransaction(transaction ->
+        transaction.query(
+            """
+            with keys as (
+              select group_id, topic, count(*) filter (where state = 'WAITING') waiting,
+                     count(*) filter (where state = 'NEEDS_ATTENTION') attention
+              from orka.held_key group by group_id, topic
+            ), partitions as (
+              select group_id, topic, partition, count(*) events, min(held_at) oldest
+              from orka.held_event where state = 'HELD' group by group_id, topic, partition
+            )
+            select group_id, topic, waiting, attention, sum(events),
+                   greatest(0, extract(epoch from now() - min(oldest))), max(events)
+            from partitions join keys using (group_id, topic)
+            group by group_id, topic, waiting, attention
+            """,
+            row ->
+                new Held(
+                    row.getString(1),
+                    row.getString(2),
+                    row.getLong(3),
+                    row.getLong(4),
+                    row.getLong(5),
+                    row.getDouble(6),
+                    row.getLong(7))));
   }
 
   @Override
@@ -640,40 +750,42 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
     if (reason.isBlank()) {
       throw new SkipRefusedException(Refusal.BLANK_REASON);
     }
-    inTransaction(transaction -> {
-      var running = lockAndSeeIfRunning(transaction, partition, keyHash);
-      if (running.isEmpty()) {
-        throw new SkipRefusedException(Refusal.NOT_ON_HOLD);
-      }
-      if (running.get(0)) {
-        throw new SkipRefusedException(Refusal.RUNNING);
-      }
-      if (isReplaying(transaction, partition)) {
-        throw new SkipRefusedException(Refusal.REPLAYING);
-      }
-      if (oldestHeld(transaction, partition, keyHash).get(0).event().position() != position) {
-        throw new SkipRefusedException(Refusal.NOT_OLDEST);
-      }
-      transaction.update(
-          "update orka.held_event set state = 'SKIPPED', finished_at = clock_timestamp(),"
-              + " skipped_by = ?, skip_reason = ?"
-              + THIS_PARTITION
-              + " and record_offset = ?",
-          operator,
-          reason,
-          partition,
-          position);
-      if (oldestHeld(transaction, partition, keyHash).isEmpty()) {
-        transaction.update("delete from orka.held_key" + THIS_KEY, partition, keyHash);
-      } else {
-        makeDue(
-            transaction,
-            partition.group(),
-            partition.topic(),
-            List.of(new Key(partition, keyHash)));
-      }
-      return true;
-    });
+    Optional<Duration> duration =
+        inTransaction(transaction -> {
+          var running = lockAndSeeIfRunning(transaction, partition, keyHash);
+          if (running.isEmpty()) {
+            throw new SkipRefusedException(Refusal.NOT_ON_HOLD);
+          }
+          if (running.get(0)) {
+            throw new SkipRefusedException(Refusal.RUNNING);
+          }
+          if (isReplaying(transaction, partition)) {
+            throw new SkipRefusedException(Refusal.REPLAYING);
+          }
+          if (oldestHeld(transaction, partition, keyHash).get(0).event().position() != position) {
+            throw new SkipRefusedException(Refusal.NOT_OLDEST);
+          }
+          transaction.update(
+              "update orka.held_event set state = 'SKIPPED', finished_at = clock_timestamp(),"
+                  + " skipped_by = ?, skip_reason = ?"
+                  + THIS_PARTITION
+                  + " and record_offset = ?",
+              operator,
+              reason,
+              partition,
+              position);
+          if (oldestHeld(transaction, partition, keyHash).isEmpty()) {
+            return lift(transaction, partition, keyHash);
+          } else {
+            makeDue(
+                transaction,
+                partition.group(),
+                partition.topic(),
+                List.of(new Key(partition, keyHash)));
+          }
+          return Optional.empty();
+        });
+    duration.ifPresent(elapsed -> report(o -> o.lifted(partition, elapsed)));
   }
 
   @Override
@@ -814,10 +926,10 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
       return !query(sql, row -> true, parameters).isEmpty();
     }
 
-    void update(String sql, @Nullable Object... parameters) throws SQLException {
+    int update(String sql, @Nullable Object... parameters) throws SQLException {
       try (var statement = connection.prepareStatement(sql)) {
         bind(statement, parameters);
-        statement.executeUpdate();
+        return statement.executeUpdate();
       }
     }
 

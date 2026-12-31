@@ -14,6 +14,7 @@ create table orka.held_key (
   key_hash bytea,
   record_key bytea,
   state text not null,
+  started_at timestamptz not null default clock_timestamp(),
   next_attempt_at timestamptz not null,
   lease_token uuid,
   lease_until timestamptz,

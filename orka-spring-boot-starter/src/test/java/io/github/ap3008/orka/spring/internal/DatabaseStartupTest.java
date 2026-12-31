@@ -202,11 +202,15 @@ class DatabaseStartupTest {
 
   /** G1. Without this check the app would start, and no event could be held. */
   @ParameterizedTest
-  @ValueSource(strings = {"record_timestamp_type", "record_leader_epoch"})
-  void withoutMigrateItRefusesTablesThatLackAColumn(String column) {
+  @CsvSource({
+    "held_event, record_timestamp_type",
+    "held_event, record_leader_epoch",
+    "held_key, started_at"
+  })
+  void withoutMigrateItRefusesTablesThatLackAColumn(String table, String column) {
     var settings = app.withPropertyValues(database.settings()).withBean(OrderedListener.class);
     settings.run(context -> assertThat(context).hasNotFailed());
-    database.execute("alter table orka.held_event drop column " + column);
+    database.execute("alter table orka." + table + " drop column " + column);
 
     settings
         .withPropertyValues("orka.migrate=false")

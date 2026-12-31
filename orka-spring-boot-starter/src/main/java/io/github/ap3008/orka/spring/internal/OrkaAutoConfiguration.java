@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Role;
 import org.springframework.kafka.annotation.KafkaListenerAnnotationBeanPostProcessor;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.retrytopic.RetryTopicConfiguration;
+import org.springframework.util.ClassUtils;
 
 /** Puts ORKA around every {@code @KafkaListener} method that also has {@link OrderedRetry}. */
 @AutoConfiguration(
@@ -51,6 +52,15 @@ class OrkaAutoConfiguration {
                 properties.skippedRetention(),
                 Executors.newSingleThreadScheduledExecutor(
                     RetryWorkers.daemons("orka-clean-up-"))));
+  }
+
+  @Bean
+  static OrkaMetrics orkaMetrics(ListableBeanFactory beans) {
+    if (ClassUtils.isPresent(
+        "io.micrometer.core.instrument.MeterRegistry", OrkaMetrics.class.getClassLoader())) {
+      return MicrometerMetrics.create(beans);
+    }
+    return new OrkaMetrics();
   }
 
   @Bean

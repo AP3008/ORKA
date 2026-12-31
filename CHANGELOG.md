@@ -6,6 +6,8 @@ What changed for users in each version. ORKA uses [semantic versioning](https://
 
 ### Added
 
+- With a Micrometer registry, ORKA reports holds, retries and fallbacks by group and topic. Use the maximum across instances for `orka.held.*`, since each reads the same database every 30 seconds. ORKA warns at 80% of the partition limit and when a key needs attention.
+- Spring Kafka itself logs malformed `spring_json_header_types` header contents at ERROR even without ORKA. Turn off `org.springframework.kafka.support.JsonKafkaHeaderMapper` if that could expose customer data.
 - An event whose `@OrderedRetry` method fails is held in PostgreSQL, and so is every later event with the same key, without running it. Events with other keys carry on.
 - ORKA retries held events in the background, in order per key, and lifts the hold when none is left. By default the first retry comes after about 1 s, and the wait doubles up to about 60 s. After 100 failed attempts of one event, its key needs attention and is no longer retried.
 - `@OrderedRetry` has the settings `maxAttempts`, `initialDelay`, `maxDelay`, `maxHeldPerPartition` and `workers`, for each listener on its own. Each value can be a placeholder like `${payments.attempts}`, so it can come from `application.yml`. To share settings between listeners, put `@OrderedRetry` on an annotation of your own, which can pass values on with `@AliasFor`. A value that isn't allowed stops the app at startup, and the message names the method, the setting and the value.

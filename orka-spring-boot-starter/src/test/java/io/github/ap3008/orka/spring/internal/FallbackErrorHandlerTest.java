@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -30,6 +31,8 @@ class FallbackErrorHandlerTest {
   @ExtendWith(OutputCaptureExtension.class)
   void logsEachFallbackOnceEvenWhenTheReasonChangesOrTheThreadStops(CapturedOutput output) {
     var handler = new FallbackErrorHandler();
+    var changes = new ArrayList<Boolean>();
+    handler.watch((topic, stopped) -> changes.add(stopped));
     Consumer<?, ?> consumer = mock();
     MessageListenerContainer container = mock();
     for (int partition : List.of(0, 1)) {
@@ -44,8 +47,10 @@ class FallbackErrorHandlerTest {
     assertThat(output)
         .containsOnlyOnce("ORKA fallback ended for payments-0")
         .doesNotContain("ORKA fallback ended for payments-1");
+    assertThat(changes).containsExactly(true, true, false);
     handler.clearThreadState();
     handler.clearThreadState();
+    assertThat(changes).containsExactly(true, true, false, false);
     for (int partition : List.of(0, 1)) {
       assertThat(output)
           .containsOnlyOnce(

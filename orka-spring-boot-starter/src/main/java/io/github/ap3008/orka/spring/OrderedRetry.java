@@ -10,6 +10,10 @@ import java.lang.annotation.Target;
  * Puts ORKA around the {@code @KafkaListener} method that also carries this annotation. It works
  * without any setting.
  *
+ * <p>Spring Kafka itself logs malformed {@code spring_json_header_types} headers at ERROR,
+ * including their contents, even without ORKA. If that could expose customer data, turn off the
+ * logger {@code org.springframework.kafka.support.JsonKafkaHeaderMapper}.
+ *
  * <p>Each setting belongs to this listener only. Its value can be a placeholder, so that it comes
  * from {@code application.yml}:
  *
