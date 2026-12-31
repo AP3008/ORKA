@@ -33,7 +33,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @Execution(ExecutionMode.CONCURRENT)
 class CrashTest {
-  private static final KafkaContainer kafka = new Containers().kafka();
+  private static final KafkaContainer kafka =
+      new Containers().kafka().withEnv("KAFKA_LOG_MESSAGE_TIMESTAMP_TYPE", "LogAppendTime");
   private static final PostgreSQLContainer postgres = new Containers().postgres();
   private static Admin admin;
   @TempDir Path directory;
@@ -243,6 +244,7 @@ class CrashTest {
                 "--spring.datasource.url=" + url(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
+                "--logging.level.org.springframework.kafka.support.LoggingProducerListener=OFF",
                 "--logging.level.root=WARN")
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())
