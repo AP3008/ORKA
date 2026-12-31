@@ -16,6 +16,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.logging.LogFactory;
+import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.core.log.LogAccessor;
@@ -63,11 +64,15 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
     }
   }
 
+  private @Nullable Meters metersFor(GroupPartition partition) {
+    return listeners.get(new Listener(partition.group(), partition.topic()));
+  }
+
   @Override
   public void started(
       GroupPartition partition, long offset, String exceptionClass, boolean attention) {
     super.started(partition, offset, exceptionClass, attention);
-    var meters = listeners.get(new Listener(partition.group(), partition.topic()));
+    var meters = metersFor(partition);
     if (meters != null) meters.started.increment();
   }
 
@@ -75,19 +80,19 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
   public void failed(
       GroupPartition partition, long offset, String exceptionClass, boolean attention) {
     super.failed(partition, offset, exceptionClass, attention);
-    var meters = listeners.get(new Listener(partition.group(), partition.topic()));
+    var meters = metersFor(partition);
     if (meters != null) meters.failure.increment();
   }
 
   @Override
   public void succeeded(GroupPartition partition) {
-    var meters = listeners.get(new Listener(partition.group(), partition.topic()));
+    var meters = metersFor(partition);
     if (meters != null) meters.success.increment();
   }
 
   @Override
   public void lifted(GroupPartition partition, Duration duration) {
-    var meters = listeners.get(new Listener(partition.group(), partition.topic()));
+    var meters = metersFor(partition);
     if (meters != null) meters.duration.record(duration);
   }
 
@@ -124,12 +129,12 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
 
     Meters(Tags tags, int limit) {
       Gauge.builder("orka.held.keys", this, m -> m.held.waiting())
-          .description("Keys on hold" + DASHBOARDS)
+          .description("Keys on hold: waiting or needs-attention" + DASHBOARDS)
           .tags(tags)
           .tag("state", "waiting")
           .register(registry);
       Gauge.builder("orka.held.keys", this, m -> m.held.attention())
-          .description("Keys on hold" + DASHBOARDS)
+          .description("Keys on hold: waiting or needs-attention" + DASHBOARDS)
           .tags(tags)
           .tag("state", "needs-attention")
           .register(registry);

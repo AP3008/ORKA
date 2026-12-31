@@ -29,3 +29,7 @@ dependencies {
 tasks.compileJava {
     options.isIncremental = false
 }
+
+tasks.named<Test>("integrationTest") {
+    systemProperty("orka.withoutMicrometer", classpath.filter { !it.name.startsWith("micrometer-core-") }.asPath)
+}

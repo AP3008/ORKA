@@ -8,11 +8,16 @@ import io.github.ap3008.orka.core.testing.TestVersions;
 import io.github.ap3008.orka.spring.HeldKey;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.spring.OrkaOperations;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -27,6 +32,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -64,25 +70,45 @@ class MetricsLogPrivacyTest {
 
   private static final String SECRET = "hiddenCustomerWord";
 
-  private static org.springframework.context.ConfigurableApplicationContext start(
-      String topic, boolean metrics) {
-    return new SpringApplicationBuilder(App.class)
-        .properties(
-            "topic=" + topic,
-            "metrics=" + metrics,
-            "spring.datasource.url=" + POSTGRES.getJdbcUrl(),
-            "spring.datasource.username=" + POSTGRES.getUsername(),
-            "spring.datasource.password=" + POSTGRES.getPassword(),
-            "spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
-            "spring.kafka.consumer.auto-offset-reset=earliest")
-        .run();
+  private static String[] settings(String topic) {
+    return new String[] {
+      "topic=" + topic,
+      "spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+      "spring.datasource.username=" + POSTGRES.getUsername(),
+      "spring.datasource.password=" + POSTGRES.getPassword(),
+      "spring.kafka.bootstrap-servers=" + KAFKA.getBootstrapServers(),
+      "spring.kafka.consumer.auto-offset-reset=earliest"
+    };
+  }
+
+  @Test
+  void holdsEventsWithoutMicrometerOnTheClasspath() throws Exception {
+    var topic = "t" + UUID.randomUUID();
+    producer.send(new ProducerRecord<>(topic, SECRET, SECRET)).get();
+    var command =
+        new ArrayList<>(
+            List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Xmx192m",
+                "-XX:ActiveProcessorCount=2",
+                "-cp",
+                System.getProperty("orka.withoutMicrometer"),
+                App.class.getName()));
+    command.addAll(List.of(settings(topic)));
+    var child = new ProcessBuilder(command).inheritIO().start();
+    try {
+      assertThat(child.waitFor(90, TimeUnit.SECONDS)).isTrue();
+      assertThat(child.exitValue()).isZero();
+    } finally {
+      child.destroyForcibly();
+    }
   }
 
   @Test
   void holdsEventsWhenMicrometerHasNoRegistry() throws Exception {
     var topic = "t" + UUID.randomUUID();
-    try (var app = start(topic, false)) {
-      assertThat(app.getBeansOfType(io.micrometer.core.instrument.MeterRegistry.class)).isEmpty();
+    try (var app = new SpringApplicationBuilder(App.class).properties(settings(topic)).run()) {
+      assertThat(app.getBeansOfType(MeterRegistry.class)).isEmpty();
       producer.send(new ProducerRecord<>(topic, SECRET, SECRET)).get();
       var operations = app.getBean(OrkaOperations.class);
       await()
@@ -94,7 +120,8 @@ class MetricsLogPrivacyTest {
   @Test
   void reportsHoldsRetriesAndFallbackWithoutCustomerData(CapturedOutput output) throws Exception {
     var topic = "t" + UUID.randomUUID();
-    try (var app = start(topic, true)) {
+    try (var app =
+        new SpringApplicationBuilder(App.class, Registry.class).properties(settings(topic)).run()) {
       var registry = app.getBean(SimpleMeterRegistry.class);
       var operations = app.getBean(OrkaOperations.class);
       for (String key : List.of("a", "a", "b", "c")) {
@@ -127,7 +154,7 @@ class MetricsLogPrivacyTest {
           .isEqualTo(2);
       var timer = registry.get("orka.hold.duration").timer();
       assertThat(timer.count()).isOne();
-      assertThat(timer.totalTime(java.util.concurrent.TimeUnit.SECONDS)).isPositive();
+      assertThat(timer.totalTime(TimeUnit.SECONDS)).isPositive();
       var metrics = app.getBean(MicrometerMetrics.class);
       var store = app.getBean(OrkaDatabase.class).store();
       metrics.refresh(store);
@@ -149,13 +176,14 @@ class MetricsLogPrivacyTest {
             assertThat(m.getId().getTag("topic")).isEqualTo(topic);
             assertThat(m.getId().getTags().toString()).doesNotContain(SECRET);
           });
-      for (var key : operations.list("orders", topic, false, null, 10)) {
-        operations.skip(key.id(), key.oldestPosition(), "operator", "unreadable");
-      }
-      assertThat(timer.count()).isEqualTo(3);
+      var remaining = operations.list("orders", topic, false, null, 10);
       var sql = app.getBean(JdbcTemplate.class);
       sql.execute("alter table orka.held_event rename held_at to missing");
       try {
+        for (var key : remaining) {
+          operations.skip(key.id(), key.oldestPosition(), "operator", "unreadable");
+        }
+        assertThat(timer.count()).isEqualTo(3);
         metrics.refresh(store);
         metrics.refresh(store);
         assertThat(events.value()).isEqualTo(2);
@@ -167,7 +195,7 @@ class MetricsLogPrivacyTest {
       assertThat(meters.stream().filter(m -> m.getId().getName().startsWith("orka.held.")))
           .allSatisfy(m -> {
             assertThat(m.getId().getDescription()).contains("maximum", "sum");
-            assertThat(((io.micrometer.core.instrument.Gauge) m).value()).isZero();
+            assertThat(((Gauge) m).value()).isZero();
           });
     }
     assertThat(output)
@@ -179,17 +207,30 @@ class MetricsLogPrivacyTest {
         .allMatch(line -> line.contains("WARN") && line.contains("offset 2"));
   }
 
+  static class Registry {
+    @Bean
+    SimpleMeterRegistry registry() {
+      return new SimpleMeterRegistry();
+    }
+  }
+
   @SpringBootConfiguration
   @EnableAutoConfiguration
   static class App {
     volatile boolean fixed;
 
-    @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
-        name = "metrics",
-        havingValue = "true")
-    SimpleMeterRegistry registry() {
-      return new SimpleMeterRegistry();
+    public static void main(String[] settings) {
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> Class.forName("io.micrometer.core.instrument.MeterRegistry"))
+          .isInstanceOf(ClassNotFoundException.class);
+      try (ConfigurableApplicationContext app =
+          new SpringApplicationBuilder(App.class).properties(settings).run()) {
+        var operations = app.getBean(OrkaOperations.class);
+        var topic = app.getEnvironment().getRequiredProperty("topic");
+        await()
+            .atMost(Duration.ofSeconds(60))
+            .until(() -> operations.list("orders", topic, true, null, 1).size() == 1);
+      }
     }
 
     @OrderedRetry(initialDelay = "1h", maxDelay = "1h", maxHeldPerPartition = "3")

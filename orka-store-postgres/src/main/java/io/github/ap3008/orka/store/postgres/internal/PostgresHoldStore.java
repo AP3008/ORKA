@@ -452,29 +452,28 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   public void failed(Lease lease, String error, @Nullable Duration delay) {
     boolean recorded =
         inTransaction(transaction -> {
-          boolean current = lockLease(transaction, lease);
-          if (current) {
-            current =
-                transaction.update(
-                        "update orka.held_event set attempts = attempts + 1, last_error = ?"
-                            + THIS_PARTITION
-                            + " and record_offset = ? and state = 'HELD'",
-                        error,
-                        lease.partition(),
-                        lease.event().position())
-                    == 1;
-            if (delay == null) {
-              transaction.update(
-                  "update orka.held_key set lease_token = null, lease_until = null,"
-                      + " state = 'NEEDS_ATTENTION'"
-                      + THIS_KEY,
-                  lease.partition(),
-                  lease.keyHash());
-            } else {
-              giveUp(transaction, lease, delay);
-            }
+          if (!lockLease(transaction, lease)) {
+            return false;
           }
-          return current;
+          int updated =
+              transaction.update(
+                  "update orka.held_event set attempts = attempts + 1, last_error = ?"
+                      + THIS_PARTITION
+                      + " and record_offset = ? and state = 'HELD'",
+                  error,
+                  lease.partition(),
+                  lease.event().position());
+          if (delay == null) {
+            transaction.update(
+                "update orka.held_key set lease_token = null, lease_until = null,"
+                    + " state = 'NEEDS_ATTENTION'"
+                    + THIS_KEY,
+                lease.partition(),
+                lease.keyHash());
+          } else {
+            giveUp(transaction, lease, delay);
+          }
+          return updated == 1;
         });
     if (recorded) {
       report(o ->

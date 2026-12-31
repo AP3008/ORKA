@@ -66,9 +66,7 @@ class ListenerSettingsTest {
    */
   @Test
   @ExtendWith(OutputCaptureExtension.class)
-  void everyListenerKeepsItsOwnSettings(CapturedOutput output) {
-    assertThatThrownBy(() -> Class.forName("io.micrometer.core.instrument.MeterRegistry"))
-        .isInstanceOf(ClassNotFoundException.class);
+  void everyListenerUsesItsOwnLimitsAndWarnsWithoutMicrometer(CapturedOutput output) {
     var database = TestDatabase.create();
     app.withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class))
         .withPropertyValues(database.settings())
