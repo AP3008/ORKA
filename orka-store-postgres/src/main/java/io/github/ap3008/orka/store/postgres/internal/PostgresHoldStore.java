@@ -111,6 +111,13 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
   public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
     return inTransaction(transaction -> {
       lockClaim(transaction, partition, epoch);
+      var previousReplayUntil =
+          transaction
+              .query(
+                  "select replay_until from orka.partition_claim" + THIS_PARTITION,
+                  row -> Optional.ofNullable(row.getObject(1, Long.class)),
+                  partition)
+              .get(0);
       var replayUntil = updateReplay(transaction, partition, savedProgress);
       var heldKeys =
           transaction.query(
@@ -129,7 +136,8 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
           heldKeys,
           Set.copyOf(storedPositions),
           heldEvents(transaction, partition),
-          replayUntil.orElse(null));
+          replayUntil.orElse(null),
+          previousReplayUntil.orElse(null));
     });
   }
 

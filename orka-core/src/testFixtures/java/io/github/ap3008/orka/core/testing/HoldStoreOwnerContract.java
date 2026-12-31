@@ -247,6 +247,19 @@ public abstract class HoldStoreOwnerContract {
     assertNull(takeOver(PARTITION, 5).replayUntil());
   }
 
+  /** Tells a replay that starts from one that goes on, and shows when a takeover ends one. */
+  @Test
+  void g5TakeoverTellsWhichReplayWasGoingOnBefore() {
+    long epoch = store().raiseEpoch(PARTITION);
+    store().hold(PARTITION, epoch, SAM, event(5), ERROR, RETRY);
+
+    assertNull(takeOver(PARTITION, 5).previousReplayUntil());
+    assertNull(takeOver(PARTITION, 2).previousReplayUntil());
+    assertEquals(5, takeOver(PARTITION, 2).previousReplayUntil());
+    assertEquals(5, takeOver(PARTITION, 6).previousReplayUntil());
+    assertNull(takeOver(PARTITION, 6).previousReplayUntil());
+  }
+
   @Test
   void g5ReplayThatEndedStaysEnded() {
     long epoch = store().raiseEpoch(PARTITION);
@@ -257,7 +270,9 @@ public abstract class HoldStoreOwnerContract {
     store().endReplay(PARTITION, epoch);
     store().endReplay(PARTITION, epoch);
 
-    assertNull(takeOver(PARTITION, 5).replayUntil());
+    var takeover = takeOver(PARTITION, 5);
+    assertNull(takeover.replayUntil());
+    assertNull(takeover.previousReplayUntil());
   }
 
   @Test

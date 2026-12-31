@@ -33,12 +33,16 @@ public interface HoldStore {
    *     count
    * @param replayUntil the position that the owner must pass before it calls {@link #endReplay}, or
    *     null if the partition is not replaying
+   * @param previousReplayUntil the same position as it was before this takeover. Null together with
+   *     a {@code replayUntil} means that this takeover started the replay; the other way round, it
+   *     ended one
    */
   record Takeover(
       List<byte[]> heldKeys,
       Set<Long> storedPositions,
       int heldEvents,
-      @Nullable Long replayUntil) {}
+      @Nullable Long replayUntil,
+      @Nullable Long previousReplayUntil) {}
 
   /**
    * How full a partition is, and whether one event would add to that.

@@ -115,7 +115,8 @@ class RandomRunsSafeguardTest {
     @Override
     public Takeover takeOver(GroupPartition partition, long epoch, long savedProgress) {
       var takeover = super.takeOver(partition, epoch, Long.MAX_VALUE);
-      return new Takeover(takeover.heldKeys(), Set.copyOf(stored), takeover.heldEvents(), null);
+      return new Takeover(
+          takeover.heldKeys(), Set.copyOf(stored), takeover.heldEvents(), null, null);
     }
 
     @Override
