@@ -76,6 +76,17 @@ class KillHistoryTest {
     assertSummary("2 events sent, 0 lost, 0 out of order, 0 repeats, 1 excluded, 0 cut short");
   }
 
+  /** G2. Nobody saw when a run that was cut short ended, so its early start still counts. */
+  @Test
+  void g2NeverExcludesARunThatWasCutShort() {
+    runs.add(new LoggedRun(WITHDRAWAL, 0, "app-1", false, at(1), at(8), false, true));
+    claims.add(new Claim(0, null, "app-2", at(3)));
+    owner("app-2", DEPOSIT, 4, 5);
+    owner("app-2", WITHDRAWAL, 6, 7);
+
+    assertSummary("2 events sent, 0 lost, 1 out of order, 0 repeats, 0 excluded, 1 cut short");
+  }
+
   /** G2. The same runs count if the partition was never claimed by another app. */
   @Test
   void g2KeepsARunThatOnlyLooksWrong() {

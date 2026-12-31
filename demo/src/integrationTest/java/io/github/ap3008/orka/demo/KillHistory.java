@@ -48,7 +48,8 @@ record KillHistory(int events, Report report, long cutShort) {
 
   /**
    * Judges every run. One is excluded only if, by the time it finished, another app had made the
-   * last claim on its partition, or for a worker on its key.
+   * last claim on its partition, or for a worker on its key. A run that was cut short always
+   * counts, because nobody saw when it ended.
    *
    * @param arrivals every event sent, in the order Kafka has them
    * @throws IllegalStateException if nobody had claimed what a run needed, so that the claims can't
@@ -69,7 +70,7 @@ record KillHistory(int events, Report report, long cutShort) {
                     run.start(),
                     run.finish(),
                     run.succeeded(),
-                    !run.app().equals(claimant(claimants, run))))
+                    !run.app().equals(claimant(claimants, run)) && !run.cutShort()))
             .toList();
     return new KillHistory(
         arrivals.size(),
@@ -86,10 +87,11 @@ record KillHistory(int events, Report report, long cutShort) {
     return last.getValue();
   }
 
-  long lost() {
+  private long lost() {
     return report.violations().stream().filter(v -> v.guarantee() == G1_NO_LOSS).count();
   }
 
+  /** Out of order counts every G2 and G5 violation. A lost event can cause some of them too. */
   @Override
   public String toString() {
     return "%d events sent, %d lost, %d out of order, %d repeats, %d excluded, %d cut short"

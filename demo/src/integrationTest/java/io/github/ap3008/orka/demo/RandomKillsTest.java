@@ -3,13 +3,17 @@ package io.github.ap3008.orka.demo;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
+import io.github.ap3008.orka.core.testing.OrderChecker.Violation;
 import io.github.ap3008.orka.demo.KillHistory.Claim;
 import io.github.ap3008.orka.demo.KillHistory.LoggedRun;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,7 +56,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * KillPlan}:
  *
  * <pre>{@code
- * ./gradlew :demo:integrationTest --tests '*.RandomKillsTest' -Dorka.random.kills=3
+ * ./gradlew :demo:integrationTest --rerun --tests '*.RandomKillsTest' \
+ *     -Dorka.random.kills=3
  * }</pre>
  *
  * <p>The output of the apps and the tables of the history are kept in {@code
@@ -66,12 +71,14 @@ class RandomKillsTest {
   private static final Path REPORTS = Path.of("build", "reports", "random-kills");
 
   /**
-   * PostgreSQL's clock sets every time in the history. The triggers note which app, by its
-   * connection's name, takes a partition over or changes a lease, in the same transaction.
+   * A sequence numbers every step of the history, because a clock can step back. The times are only
+   * for people. The triggers note which app, by its connection's name, takes a partition over or
+   * changes a lease, in the same transaction.
    */
   private static final String HISTORY =
       """
-      create table apps (name text primary key, died timestamptz);
+      create sequence step;
+      create table apps (name text primary key, died bigint);
       create table failures (active boolean not null);
       insert into failures values (true);
       create table runs (
@@ -81,8 +88,9 @@ class RandomKillsTest {
         partition int not null,
         app text not null,
         worker boolean not null,
-        started timestamptz not null default clock_timestamp(),
-        finished timestamptz,
+        started bigint not null default nextval('step'),
+        finished bigint,
+        time timestamptz not null default clock_timestamp(),
         succeeded boolean not null default false
       );
       create index on runs (customer, sequence_number);
@@ -91,6 +99,7 @@ class RandomKillsTest {
         partition int not null,
         customer text,
         app text not null default current_setting('application_name'),
+        step bigint not null default nextval('public.step'),
         time timestamptz not null default clock_timestamp()
       );
       create function log_owner() returns trigger language plpgsql as $$
@@ -175,9 +184,9 @@ class RandomKillsTest {
     awaitBothWork(apps[0], apps[1]);
     for (var kill : kills) {
       Thread.sleep(kill.after());
-      kill(apps[kill.instance()]);
-      apps[kill.instance()] = launch(plan);
-      awaitBothWork(apps[kill.instance()], apps[1 - kill.instance()]);
+      kill(apps[kill.app()]);
+      apps[kill.app()] = launch(plan);
+      awaitBothWork(apps[kill.app()], apps[1 - kill.app()]);
     }
     jdbc.update("update failures set active = false");
     sending = false;
@@ -197,6 +206,9 @@ class RandomKillsTest {
     System.out.printf(
         "RANDOM KILLS: %d with seed %d, took %d s: %s%n",
         kills.size(), plan.seed(), Duration.between(start, Instant.now()).toSeconds(), history);
+    Files.write(
+        REPORTS.resolve("violations.txt"),
+        history.report().violations().stream().map(Violation::toString).toList());
     if (unsettled != null) {
       throw unsettled;
     }
@@ -215,6 +227,7 @@ class RandomKillsTest {
             postgres,
             postgres.getJdbcUrl(),
             TOPIC,
+            "-Dtest.pid=" + ProcessHandle.current().pid(),
             "--demo.partitions=" + PARTITIONS,
             "--demo.instance-id=" + name,
             "--spring.datasource.hikari.data-source-properties.ApplicationName=" + name,
@@ -228,7 +241,7 @@ class RandomKillsTest {
   private static void kill(App app) throws Exception {
     assertTrue(app.process().destroyForcibly().waitFor(10, TimeUnit.SECONDS));
     assertEquals(137, app.process().exitValue());
-    jdbc.update("update apps set died = clock_timestamp() where name = ?", app.name());
+    jdbc.update("update apps set died = nextval('step') where name = ?", app.name());
   }
 
   /**
@@ -255,9 +268,12 @@ class RandomKillsTest {
   private void awaitWhileAlive(Duration limit, Callable<Boolean> condition) {
     await()
         .atMost(limit)
-        .failFast(() ->
-            (sending && traffic.isDone())
-                || started.stream().filter(app -> app.process().isAlive()).count() != 2)
+        .failFast(() -> {
+          if (sending && traffic.isDone()) {
+            fail("The traffic ended early after " + traffic.get().size() + " events");
+          }
+          assertEquals(2, started.stream().filter(app -> app.process().isAlive()).count());
+        })
         .until(condition);
   }
 
@@ -317,21 +333,26 @@ class RandomKillsTest {
                 row.getInt("partition"),
                 row.getString("app"),
                 row.getBoolean("worker"),
-                row.getTimestamp("started").toInstant(),
-                row.getTimestamp("ended").toInstant(),
+                step(row, "started"),
+                step(row, "ended"),
                 row.getBoolean("succeeded"),
-                row.getTimestamp("finished") == null));
+                row.getObject("finished") == null));
   }
 
   private static List<Claim> claims() {
     return jdbc.query(
-        "select * from claims order by time",
+        "select * from claims",
         (row, i) ->
             new Claim(
                 row.getInt("partition"),
                 row.getString("customer"),
                 row.getString("app"),
-                row.getTimestamp("time").toInstant()));
+                step(row, "step")));
+  }
+
+  /** The order checker compares times, so each step becomes a millisecond. */
+  private static Instant step(ResultSet row, String column) throws SQLException {
+    return Instant.ofEpochMilli(row.getLong(column));
   }
 
   private static int count(String table) {

@@ -93,7 +93,7 @@ class CrashApp {
     };
   }
 
-  private static boolean worker() {
+  static boolean worker() {
     return Thread.currentThread().getName().contains("-worker-");
   }
 

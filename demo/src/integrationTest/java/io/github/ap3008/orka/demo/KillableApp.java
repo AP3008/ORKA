@@ -21,8 +21,7 @@ class KillableApp {
   /** Also dies if the test's process does, however that ends. */
   public static void main(String[] args) {
     var unused =
-        ProcessHandle.current()
-            .parent()
+        ProcessHandle.of(Long.getLong("test.pid"))
             .orElseThrow()
             .onExit()
             .thenRun(() -> Runtime.getRuntime().halt(1));
@@ -54,7 +53,7 @@ class KillableApp {
                 event.sequenceNumber(),
                 record.partition(),
                 app,
-                Thread.currentThread().getName().contains("-worker-"),
+                CrashApp.worker(),
                 event.customer(),
                 event.sequenceNumber());
         var succeeded = false;
@@ -67,7 +66,7 @@ class KillableApp {
           succeeded = true;
         } finally {
           jdbc.update(
-              "update runs set finished = clock_timestamp(), succeeded = ? where id = ?",
+              "update runs set finished = nextval('step'), succeeded = ? where id = ?",
               succeeded,
               run.get("id"));
         }

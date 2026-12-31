@@ -136,7 +136,7 @@ jobs:
         run: |
           grep "^RANDOM KILLS: " full-suite.log | tee -a "$GITHUB_STEP_SUMMARY"
           grep -q "^RANDOM KILLS: 100 with seed .* events sent, 0 lost, 0 out of order, " full-suite.log
-      - if: failure() || cancelled()
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: random-kills-reports

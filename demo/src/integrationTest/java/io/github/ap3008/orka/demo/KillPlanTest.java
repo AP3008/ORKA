@@ -19,11 +19,11 @@ class KillPlanTest {
   }
 
   @Test
-  void killsHitBothInstancesWithinFiveSeconds() {
+  void killsHitBothAppsWithinFiveSeconds() {
     var kills = PLAN.kills(100);
 
     assertEquals(100, kills.size());
-    assertEquals(2, kills.stream().map(KillPlan.Kill::instance).distinct().count());
+    assertEquals(2, kills.stream().map(KillPlan.Kill::app).distinct().count());
     assertTrue(kills.stream().allMatch(kill -> kill.after().compareTo(Duration.ofSeconds(5)) < 0));
   }
 

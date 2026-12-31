@@ -18,10 +18,10 @@ record KillPlan(long seed) {
   /**
    * One kill.
    *
-   * @param instance which of the two apps, 0 or 1
+   * @param app which of the two apps, 0 or 1
    * @param after how long after both apps work again
    */
-  record Kill(int instance, Duration after) {}
+  record Kill(int app, Duration after) {}
 
   List<Kill> kills(int count) {
     var random = new Random(seed);
