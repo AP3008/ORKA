@@ -45,6 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @ExtendWith(OutputCaptureExtension.class)
 class MetricsLogPrivacyTest {
 
+  private static final String SECRET = "hiddenCustomerWord";
   private static final Duration TIMEOUT = Duration.ofSeconds(60);
   private static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.4.0");
   private static final PostgreSQLContainer POSTGRES = TestVersions.postgres();
@@ -68,8 +69,6 @@ class MetricsLogPrivacyTest {
     POSTGRES.stop();
   }
 
-  private static final String SECRET = "hiddenCustomerWord";
-
   private static String[] settings(String topic) {
     return new String[] {
       "topic=" + topic,
@@ -81,6 +80,7 @@ class MetricsLogPrivacyTest {
     };
   }
 
+  /** G1. A real listener holds an unreadable event in a JVM without micrometer-core. */
   @Test
   void holdsEventsWithoutMicrometerOnTheClasspath() throws Exception {
     var topic = "t" + UUID.randomUUID();
@@ -104,6 +104,7 @@ class MetricsLogPrivacyTest {
     }
   }
 
+  /** G1. The library alone does not require the app to supply a registry. */
   @Test
   void holdsEventsWhenMicrometerHasNoRegistry() throws Exception {
     var topic = "t" + UUID.randomUUID();
@@ -117,6 +118,25 @@ class MetricsLogPrivacyTest {
     }
   }
 
+  /** G1. An unknown count must not look like an empty database before the first query. */
+  @Test
+  void reportsUnknownUntilTheFirstSnapshot() {
+    var registry = new SimpleMeterRegistry();
+    var metrics = new MicrometerMetrics(registry);
+    try {
+      metrics.register("orders", "payments", 3, org.mockito.Mockito.mock());
+      assertThat(
+              registry.getMeters().stream()
+                  .filter(m -> m.getId().getName().startsWith("orka.held.")))
+          .hasSize(5)
+          .allSatisfy(m -> assertThat(((Gauge) m).value()).isNaN());
+    } finally {
+      metrics.destroy();
+      registry.close();
+    }
+  }
+
+  /** G1. Holds stay visible through a query outage without exposing customers in logs or tags. */
   @Test
   void reportsHoldsRetriesAndFallbackWithoutCustomerData(CapturedOutput output) throws Exception {
     var topic = "t" + UUID.randomUUID();
@@ -124,6 +144,7 @@ class MetricsLogPrivacyTest {
         new SpringApplicationBuilder(App.class, Registry.class).properties(settings(topic)).run()) {
       var registry = app.getBean(SimpleMeterRegistry.class);
       var operations = app.getBean(OrkaOperations.class);
+      await().atMost(TIMEOUT).until(() -> registry.get("orka.held.events").gauge().value() == 0);
       for (String key : List.of("a", "a", "b", "c")) {
         var record = new ProducerRecord<>(topic, 0, key + SECRET, SECRET);
         if (!key.equals("b")) {

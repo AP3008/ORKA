@@ -16,17 +16,6 @@ class OrkaMetrics implements PostgresHoldStore.Observer {
   @Override
   public void started(
       GroupPartition partition, long offset, String exceptionClass, boolean attention) {
-    logFailure(partition, offset, exceptionClass, attention);
-  }
-
-  @Override
-  public void failed(
-      GroupPartition partition, long offset, String exceptionClass, boolean attention) {
-    logFailure(partition, offset, exceptionClass, attention);
-  }
-
-  private static void logFailure(
-      GroupPartition partition, long offset, String exceptionClass, boolean attention) {
     String message =
         "ORKA held the event at offset %d of %s because of %s."
             .formatted(offset, partition, exceptionClass);
@@ -34,6 +23,20 @@ class OrkaMetrics implements PostgresHoldStore.Observer {
       LOG.warn(message + " Its key needs attention.");
     } else {
       LOG.info(message);
+    }
+  }
+
+  @Override
+  public void failed(
+      GroupPartition partition, long offset, String exceptionClass, boolean attention) {
+    if (attention) {
+      LOG.warn(() ->
+          "ORKA's retry at offset %d of %s failed because of %s. Its key needs attention."
+              .formatted(offset, partition, exceptionClass));
+    } else {
+      LOG.debug(() ->
+          "ORKA's retry at offset %d of %s failed because of %s."
+              .formatted(offset, partition, exceptionClass));
     }
   }
 }

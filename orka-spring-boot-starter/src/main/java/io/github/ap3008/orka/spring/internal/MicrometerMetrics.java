@@ -10,18 +10,25 @@ import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToDoubleFunction;
 import org.apache.commons.logging.LogFactory;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.log.LogAccessor;
 
-final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
+/** Registers meters per group and topic. One daemon samples all listeners after startup. */
+final class MicrometerMetrics extends OrkaMetrics
+    implements DisposableBean, ApplicationListener<ContextRefreshedEvent> {
+  private final CompletableFuture<Void> ready = new CompletableFuture<>();
   private static final LogAccessor LOG =
       new LogAccessor(LogFactory.getLog(MicrometerMetrics.class));
   private static final String DASHBOARDS = ". Across instances use the maximum, not the sum.";
@@ -40,18 +47,29 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
     return registry == null ? new OrkaMetrics() : new MicrometerMetrics(registry);
   }
 
-  private MicrometerMetrics(MeterRegistry registry) {
+  MicrometerMetrics(MeterRegistry registry) {
     this.registry = registry;
   }
 
   @Override
-  synchronized void register(String group, String topic, int limit, PostgresHoldStore store) {
-    boolean first = listeners.isEmpty();
-    listeners.computeIfAbsent(
-        new Listener(group, topic),
-        listener -> new Meters(Tags.of("group", group, "topic", topic), limit));
-    if (first) {
-      var unused = thread.scheduleWithFixedDelay(() -> refresh(store), 0, 30, TimeUnit.SECONDS);
+  public void onApplicationEvent(ContextRefreshedEvent event) {
+    ready.complete(null);
+  }
+
+  @Override
+  void register(String group, String topic, int limit, PostgresHoldStore store) {
+    synchronized (listeners) {
+      boolean first = listeners.isEmpty();
+      listeners.computeIfAbsent(
+          new Listener(group, topic),
+          listener -> new Meters(Tags.of("group", group, "topic", topic), limit));
+      if (first) {
+        var unused =
+            ready.thenRun(() -> {
+              var unusedSchedule =
+                  thread.scheduleWithFixedDelay(() -> refresh(store), 0, 30, TimeUnit.SECONDS);
+            });
+      }
     }
   }
 
@@ -109,10 +127,10 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
       }
       listeners.forEach((listener, meters) -> meters.held = snapshot.getOrDefault(listener, EMPTY));
       outage = false;
-    } catch (RuntimeException failure) {
+    } catch (Throwable failure) {
       if (!outage && !thread.isShutdown()) {
         LOG.warn(() ->
-            "ORKA could not refresh held event metrics because of %s. Keeping the last values."
+            "ORKA could not refresh held event metrics because of %s. It keeps the last values and tries again every 30 seconds. The whole exception is logged at DEBUG."
                 .formatted(RetryWorkers.rootOf(failure)));
       }
       outage = true;
@@ -125,30 +143,35 @@ final class MicrometerMetrics extends OrkaMetrics implements DisposableBean {
     final Timer duration;
     final AtomicInteger blocked = new AtomicInteger();
 
-    volatile Held held = EMPTY;
+    volatile @Nullable Held held;
+
+    private double value(ToDoubleFunction<Held> read) {
+      var current = held;
+      return current == null ? Double.NaN : read.applyAsDouble(current);
+    }
 
     Meters(Tags tags, int limit) {
-      Gauge.builder("orka.held.keys", this, m -> m.held.waiting())
+      Gauge.builder("orka.held.keys", this, m -> m.value(Held::waiting))
           .description("Keys on hold: waiting or needs-attention" + DASHBOARDS)
           .tags(tags)
           .tag("state", "waiting")
           .register(registry);
-      Gauge.builder("orka.held.keys", this, m -> m.held.attention())
+      Gauge.builder("orka.held.keys", this, m -> m.value(Held::attention))
           .description("Keys on hold: waiting or needs-attention" + DASHBOARDS)
           .tags(tags)
           .tag("state", "needs-attention")
           .register(registry);
-      Gauge.builder("orka.held.events", this, m -> m.held.events())
+      Gauge.builder("orka.held.events", this, m -> m.value(Held::events))
           .description("Events held" + DASHBOARDS)
           .tags(tags)
           .register(registry);
-      Gauge.builder("orka.held.oldest.age", this, m -> m.held.seconds())
+      Gauge.builder("orka.held.oldest.age", this, m -> m.value(Held::seconds))
           .baseUnit("seconds")
           .description("Age of the oldest held event" + DASHBOARDS)
           .tags(tags)
           .register(registry);
       Gauge.builder(
-              "orka.held.limit.used", this, m -> Math.min(1.0, (double) m.held.fullest() / limit))
+              "orka.held.limit.used", this, m -> Math.min(1.0, m.value(Held::fullest) / limit))
           .description("How full the fullest partition is" + DASHBOARDS)
           .tags(tags)
           .register(registry);

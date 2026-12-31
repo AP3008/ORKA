@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -30,7 +31,7 @@ class FallbackErrorHandlerTest {
   @ExtendWith(OutputCaptureExtension.class)
   void logsEachFallbackOnceEvenWhenTheReasonChangesOrTheThreadStops(CapturedOutput output) {
     var handler = new FallbackErrorHandler();
-    var changes = new java.util.ArrayList<Boolean>();
+    var changes = new ArrayList<Boolean>();
     handler.watch((topic, stopped) -> changes.add(stopped));
     Consumer<?, ?> consumer = mock();
     MessageListenerContainer container = mock();

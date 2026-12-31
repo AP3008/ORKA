@@ -40,6 +40,7 @@ class PostgresLeaseStoreTest extends LeaseStoreContract {
     TestDatabase.empty(database);
   }
 
+  /** G1. Losing a lease or repeating a success must never count a retry or lift twice. */
   @Test
   void reportsOnlyRecordedRetriesAndLiftsEvenIfAnObserverThrows() throws SQLException {
     insertHolds(1, 1);

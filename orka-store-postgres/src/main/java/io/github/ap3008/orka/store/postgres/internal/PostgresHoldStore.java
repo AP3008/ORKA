@@ -576,7 +576,10 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
             limit));
   }
 
-  /** The held events of a group and topic, at one database snapshot. */
+  /**
+   * One group and topic. Waiting and attention count keys, events counts held events, seconds is
+   * the oldest event's age and fullest is the largest partition count.
+   */
   public record Held(
       String group,
       String topic,
@@ -586,6 +589,7 @@ public final class PostgresHoldStore implements HoldStore, LeaseStore, OperatorS
       double seconds,
       long fullest) {}
 
+  /** Reads all groups and topics with holds in one snapshot, without locking their keys. */
   public List<Held> held() {
     return inTransaction(transaction ->
         transaction.query(
