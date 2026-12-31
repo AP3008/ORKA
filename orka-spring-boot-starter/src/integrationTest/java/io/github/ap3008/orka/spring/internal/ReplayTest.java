@@ -150,12 +150,9 @@ class ReplayTest {
       await().atMost(TIMEOUT).until(() -> held().isEmpty());
     }
 
-    assertThat(order("replays", 0))
-        .filteredOn(run -> run.endsWith("consumer"))
+    assertThat(order("replays", 0, "consumer"))
         .containsExactly("1 consumer", "3 consumer", "5 consumer", "6 consumer");
-    assertThat(order("replays", 0))
-        .filteredOn(run -> run.endsWith("worker"))
-        .containsExactly("0 worker", "2 worker", "4 worker");
+    assertThat(order("replays", 0, "worker")).containsExactly("0 worker", "2 worker", "4 worker");
     assertInOrder();
     assertThat(replayLines(output.getOut())).containsExactly(started(0), ended(0));
   }
@@ -222,7 +219,10 @@ class ReplayTest {
     } finally {
       process.destroyForcibly();
     }
-    assertThat(jdbc.update("update runs set finished = clock_timestamp() where finished is null"))
+    assertThat(
+            jdbc.update(
+                "update runs set finished = clock_timestamp() where topic = ? and finished is null",
+                topic))
         .isEqualTo(1);
     assertThat(replaying()).containsExactly(0);
     makeHeldEventsDue();
@@ -232,34 +232,32 @@ class ReplayTest {
       await().atMost(TIMEOUT).until(() -> held().isEmpty());
     }
 
-    assertThat(order("continues", 0))
-        .filteredOn(run -> run.endsWith("consumer"))
+    assertThat(order("continues", 0, "consumer"))
         .containsExactly("1 consumer", "3 consumer", "5 consumer");
-    assertThat(order("continues", 0))
-        .filteredOn(run -> run.endsWith("worker"))
-        .containsExactly("0 worker", "2 worker", "4 worker");
+    assertThat(order("continues", 0, "worker")).containsExactly("0 worker", "2 worker", "4 worker");
     assertInOrder();
     assertThat(replayLines(Files.readString(log))).containsExactly(started(0));
     assertThat(replayLines(output.getOut())).containsExactly(ended(0));
   }
 
   /**
-   * G1, G2 and G5. The first instance stops both partitions in the middle of their replay. The
-   * assignor sorts by client id, so partition 0 then moves to the second one, and 1 stays.
+   * G1, G2 and G5. The first instance stops both partitions after event 1. The assignor sorts by
+   * client id, so partition 0 then moves to the second one, which runs event 3 before the replay
+   * ends at 4. Partition 1 stays.
    */
   @Test
   void aReplayGoesOnWhenItsPartitionMovesToAnotherInstance(CapturedOutput output) throws Exception {
     sendAndHoldSamsEvents(2);
     resetProgress();
 
-    try (var first = start("z", "block-at=3", "spring.kafka.consumer.max-poll-records=1")) {
+    try (var first = start("z", "block-at=1", "spring.kafka.consumer.max-poll-records=1")) {
       var listener = listener(first);
       for (int i = 0; i < 2; i++) {
         await().atMost(TIMEOUT).until(() -> blocked().size() == 1);
         int partition = blocked().getFirst();
         listener.pausePartition(new TopicPartition(topic, partition));
         release(first);
-        awaitRun("z", partition, 3);
+        awaitRun("z", partition, 1);
       }
       assertThat(replaying()).containsExactly(0, 1);
 
@@ -278,10 +276,10 @@ class ReplayTest {
       }
     }
 
-    assertThat(consumerRuns("z", 0)).containsExactly("1 consumer", "3 consumer");
-    assertThat(consumerRuns("a", 0)).containsExactly("5 consumer");
-    assertThat(consumerRuns("z", 1)).containsExactly("1 consumer", "3 consumer", "5 consumer");
-    assertThat(consumerRuns("a", 1)).isEmpty();
+    assertThat(order("z", 0, "consumer")).containsExactly("1 consumer");
+    assertThat(order("a", 0, "consumer")).containsExactly("3 consumer", "5 consumer");
+    assertThat(order("z", 1, "consumer")).containsExactly("1 consumer", "3 consumer", "5 consumer");
+    assertThat(order("a", 1, "consumer")).isEmpty();
     assertInOrder();
     assertThat(replayLines(output.getOut()))
         .containsExactlyInAnyOrder(started(0), started(1), ended(0), ended(1));
@@ -394,8 +392,8 @@ class ReplayTest {
         partition);
   }
 
-  private List<String> consumerRuns(String instance, int partition) {
-    return order(instance, partition).stream().filter(run -> run.endsWith("consumer")).toList();
+  private List<String> order(String instance, int partition, String thread) {
+    return order(instance, partition).stream().filter(run -> run.endsWith(thread)).toList();
   }
 
   /**
