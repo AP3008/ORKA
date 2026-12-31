@@ -233,7 +233,9 @@ class RebalanceTest {
     var running = new CountDownLatch(1);
     handler =
         (instance, record) -> {
-          if (instance.equals("first") && record.offset() == 0) {
+          if (instance.equals("first")
+              && record.value().equals("deposit")
+              && record.key().equals("sam")) {
             running.countDown();
             release.await();
             throw new IllegalStateException("boom");
