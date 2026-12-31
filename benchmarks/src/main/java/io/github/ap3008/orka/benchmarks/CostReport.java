@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 import java.util.function.ToIntFunction;
@@ -20,6 +21,9 @@ import java.util.stream.Stream;
 
 /** The report of B3: what ORKA (E) costs compared with the plain listener (A). */
 final class CostReport {
+
+  /** The sending thread still looks ten times per second whether every event is handled. */
+  private static final double MOST_GENERATOR_PERCENT = 1;
 
   /** What the lost throughput means. */
   enum Verdict {
@@ -96,6 +100,34 @@ final class CostReport {
         throughput(first, catchUp) + steady(runs, steady) + perEvent(costs));
   }
 
+  /** Refuses a run that can't be compared, so that a job can stop at the first one. */
+  static void check(Outcome outcome) {
+    var counts = outcome.healthy().counts();
+    if (outcome.gaveUp()
+        || outcome.failedSends() != 0
+        || outcome.failing().counts().sent() != 0
+        || counts.handled() != counts.sent()
+        || counts.failedRuns() != 0
+        || outcome.usage() == null) {
+      throw new IllegalArgumentException("Expected a complete run with nothing failing.");
+    }
+    if (outcome.backlog() != null) {
+      if (outcome.backlog().tooShort()) {
+        throw new IllegalArgumentException(
+            "The time with work for every consumer thread was too short.");
+      }
+      if (generatorPercent(outcome.usage()) > MOST_GENERATOR_PERCENT) {
+        throw new IllegalArgumentException(
+            "The generator wasn't idle while the setup caught up on the backlog.");
+      }
+    }
+  }
+
+  /** The generator's CPU time in percent of the app's. */
+  private static double generatorPercent(Usage usage) {
+    return 100.0 * usage.generatorCpuMicros() / usage.appCpuMicros();
+  }
+
   private static List<Pair> pairs(List<Result> runs) {
     if (runs.isEmpty() || runs.size() % 2 != 0) {
       throw new IllegalArgumentException("Every run of A needs one of E.");
@@ -112,23 +144,14 @@ final class CostReport {
       pairs.add(new Pair(pair.get(Setup.A), pair.get(Setup.E)));
     }
     for (var run : runs) {
-      var outcome = run.outcome();
-      var counts = outcome.healthy().counts();
       if (!run.settings().equals(first.settings())
-          || run.settings().failingCustomers() != 0
-          || outcome.gaveUp()
-          || outcome.failedSends() != 0
-          || counts.handled() != counts.sent()
-          || counts.failedRuns() != 0
-          || outcome.usage() == null) {
-        throw new IllegalArgumentException(
-            "Expected complete runs with the same load and nothing failing.");
+          || !Objects.equals(run.halfOfMaximum(), first.halfOfMaximum())) {
+        throw new IllegalArgumentException("Expected runs of one job with the same load.");
       }
-      if (outcome.backlog() != null
-          && (outcome.backlog().tooShort()
-              || outcome.backlog().events() != first.outcome().backlog().events())) {
-        throw new IllegalArgumentException(
-            "The backlogs differ, or the time with work for every thread was too short.");
+      check(run.outcome());
+      if (run.outcome().backlog() != null
+          && run.outcome().backlog().events() != first.outcome().backlog().events()) {
+        throw new IllegalArgumentException("Expected the same backlog in every run.");
       }
     }
     return pairs;
@@ -174,7 +197,7 @@ final class CostReport {
     var busiestGenerator =
         pairs.stream()
             .flatMap(pair -> Stream.of(pair.a().usage(), pair.e().usage()))
-            .mapToDouble(usage -> 100.0 * usage.generatorCpuMicros() / usage.appCpuMicros())
+            .mapToDouble(CostReport::generatorPercent)
             .max()
             .orElseThrow();
     text.append(
@@ -237,7 +260,7 @@ final class CostReport {
         1,
         o -> o.usage().heapAfterGcBytes() / 1024.0 / 1024);
     return text.append(
-            "\nThe generator runs in the app’s process. Its threads are taken out of the app’s CPU time and allocation, but garbage collection isn’t split, and the heap includes both. That makes the difference in heap look smaller than it is. The benchmark’s own bookkeeping counts as the app’s, for A and E alike, and E also has its number of held events sampled every two seconds.\n")
+            "\nThe generator runs in the app’s process. Its threads are taken out of the app’s CPU time and allocation, but garbage collection isn’t split, and the heap includes both. That makes the difference in heap look smaller than it is. The benchmark’s own bookkeeping counts as the app’s and is the same for A and E.\n")
         .toString();
   }
 

@@ -28,19 +28,19 @@ final class CostRuns {
     var search = folder.resolve("search");
     var loads = new ArrayList<String>();
     if (!size.equals("smoke")) {
-      start(search, List.of(Benchmark.FIND_MAXIMUM, size, "A"));
+      start(search, List.of(Mode.FIND_MAXIMUM.word, size, "A"));
       loads.add("maximum=" + Benchmark.resultFiles(search).getFirst());
     }
     for (int i = 0; i < pairs; i++) {
-      for (var kind : List.of(Benchmark.CATCH_UP, Benchmark.STEADY)) {
+      for (var mode : List.of(Mode.CATCH_UP, Mode.STEADY)) {
         for (var setup : pair(i)) {
-          var arguments = new ArrayList<>(List.of(kind, size, setup.toString()));
+          var arguments = new ArrayList<>(List.of(mode.word, size, setup.toString()));
           arguments.addAll(loads);
           start(folder, arguments);
         }
       }
     }
-    start(folder, List.of(Benchmark.EVENT_COSTS, size, "E"));
+    start(folder, List.of(Mode.EVENT_COSTS.word, size, "E"));
     CostReport.write(folder);
     System.out.println("Wrote benchmarks/" + folder.resolve("report.md"));
   }

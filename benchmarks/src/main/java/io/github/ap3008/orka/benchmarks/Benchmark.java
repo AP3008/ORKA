@@ -9,21 +9,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Runs one benchmark and writes one result file. {@code benchmarks/README.md} shows how. */
+/**
+ * Runs one benchmark and writes one result file, or runs all of B3 or writes a report. {@code
+ * benchmarks/README.md} shows how.
+ */
 public final class Benchmark {
 
   private static final Path RESULTS = Path.of("results");
-  static final String FIND_MAXIMUM = "find-maximum";
-
-  /** Measures the throughput while the setup catches up on a backlog, for B3. */
-  static final String CATCH_UP = "catch-up";
-
-  /** A run with nothing failing in any setup, for B3. */
-  static final String STEADY = "steady";
-
-  /** Measures {@link EventCost}, for B3. */
-  static final String EVENT_COSTS = "event-costs";
-
   private static final Map<String, String> NOTHING_FAILS =
       Map.of("failureSeconds", "0", "failingCustomers", "0");
 
@@ -33,7 +25,10 @@ public final class Benchmark {
 
   private Benchmark() {}
 
-  /** The arguments are in {@code benchmarks/README.md}. */
+  /**
+   * The arguments are in {@code benchmarks/README.md}, except the {@link Mode}s of B3 and {@code
+   * folder}, with which {@link CostRuns} starts its processes.
+   */
   public static void main(String[] args) throws Exception {
     if (args.length == 2 && args[0].equals("report")) {
       Report.write(Path.of(args[1]));
@@ -48,10 +43,11 @@ public final class Benchmark {
       return;
     }
     var words = new ArrayList<>(List.of(args));
-    var search = words.remove(FIND_MAXIMUM);
-    var catchUp = words.remove(CATCH_UP);
-    var steady = words.remove(STEADY);
-    var eventCosts = words.remove(EVENT_COSTS);
+    var mode = words.isEmpty() ? Mode.COMPARISON : Mode.of(words.getFirst());
+    if (mode != Mode.COMPARISON) {
+      words.removeFirst();
+    }
+    var search = mode == Mode.FIND_MAXIMUM;
     if (words.size() < 2) {
       throw new IllegalArgumentException(USAGE);
     }
@@ -68,21 +64,24 @@ public final class Benchmark {
     var maximumFile = changes.remove("maximum");
     var folder = Path.of(changes.getOrDefault("folder", RESULTS.toString()));
     changes.remove("folder");
-    if (catchUp) {
+    if (mode == Mode.CATCH_UP) {
       changes.putAll(catchUpSettings(size));
-    } else if (steady) {
+    } else if (mode == Mode.STEADY) {
       changes.putAll(NOTHING_FAILS);
     }
     var commit = Commit.current();
     var machine = Machine.current();
     var startTime = Instant.now();
-    var settings = eventCosts ? EventCost.settings(size) : settings(size, setup, search, changes);
+    var settings =
+        mode == Mode.EVENT_COSTS
+            ? EventCost.settings(size)
+            : settings(size, setup, search, changes);
     HalfOfMaximum half = null;
     if (maximumFile != null) {
       half = HalfOfMaximum.read(Path.of(maximumFile), commit, machine, settings);
       settings = settings.with(Map.of("eventsPerSecond", "" + half.eventsPerSecond()));
     }
-    if (settings.eventsPerSecond() == 0 && !eventCosts) {
+    if (settings.eventsPerSecond() == 0 && mode != Mode.EVENT_COSTS) {
       throw new IllegalArgumentException(
           "Choose the load with maximum=<file> or eventsPerSecond=<number>.");
     }
@@ -95,13 +94,13 @@ public final class Benchmark {
           MaximumSearch.find(
               base.eventsPerSecond(),
               load -> {
-                runs.add(Runner.run(setup, base.with(Map.of("eventsPerSecond", "" + load)), false));
+                runs.add(Runner.run(setup, base.with(Map.of("eventsPerSecond", "" + load)), mode));
                 return runs.getLast().outcome();
               });
-    } else if (eventCosts) {
+    } else if (mode == Mode.EVENT_COSTS) {
       runs.add(Runner.eventCosts(settings, size.equals("smoke") ? 20 : 400));
     } else {
-      runs.add(Runner.run(setup, settings, catchUp));
+      runs.add(Runner.run(setup, settings, mode));
     }
     var run = runs.getLast();
     var file =
@@ -121,7 +120,7 @@ public final class Benchmark {
                 run.eventCosts())
             .write(folder);
     System.out.println("Wrote benchmarks/" + file);
-    if (eventCosts) {
+    if (mode == Mode.EVENT_COSTS) {
       return;
     }
     if (setup == Setup.E
@@ -135,9 +134,8 @@ public final class Benchmark {
       throw new IllegalStateException(
           "Setup E lost events or ran them out of order. Inspect the result file.");
     }
-    if (catchUp && (run.outcome().backlog() == null || run.outcome().backlog().tooShort())) {
-      throw new IllegalStateException(
-          "The time with work for every consumer thread was too short. Inspect the result file.");
+    if (mode.comparesCost()) {
+      CostReport.check(run.outcome());
     }
   }
 

@@ -21,6 +21,7 @@ class CostReportTest {
 
   @TempDir private Path folder;
   private int runs;
+  private int generatorMicros = 1_000;
 
   /** The limits of the ticket: at most 3% is the goal, 10% or more means stop. */
   @ParameterizedTest
@@ -101,6 +102,17 @@ class CostReportTest {
     assertTrue(tooShort.getMessage().contains("too short"));
   }
 
+  /** The generator would take CPU time from the setup, and more from the slower one. */
+  @Test
+  void refusesABacklogRunWithABusyGenerator() throws Exception {
+    generatorMicros = 3_000;
+    catchUp(10_000, 9_900);
+    others();
+
+    var refusal = assertThrows(IllegalArgumentException.class, this::report);
+    assertTrue(refusal.getMessage().contains("wasn't idle"));
+  }
+
   @Test
   void refusesTwoRunsOfOneSetupBesideEachOther() throws Exception {
     catchUp(10_000, 9_900);
@@ -166,7 +178,7 @@ class CostReportTest {
             new Usage(
                 1_000,
                 ofE ? 220_000 : 200_000,
-                50_000,
+                generatorMicros,
                 ofE ? 5_000_000 : 4_000_000,
                 1_000_000,
                 (ofE ? 12 : 10) * 1024 * 1024),

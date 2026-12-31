@@ -89,19 +89,17 @@ final class Runner {
     });
   }
 
-  /**
-   * @param catchUp whether the listeners start only once Kafka has every event of the traffic
-   */
-  static Run run(Setup setup, Settings settings, boolean catchUp) throws Exception {
+  /** In {@link Mode#CATCH_UP}, the listeners start only once Kafka has every event. */
+  static Run run(Setup setup, Settings settings, Mode mode) throws Exception {
     return withContainers((kafka, postgres, connections) -> {
-      var samples = setup == Setup.E ? new HoldSamples() : null;
+      var samples = setup == Setup.E || mode.comparesCost() ? new HoldSamples() : null;
       var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()), samples);
       var arguments = applicationSettings(setup, settings);
-      if (catchUp) {
+      if (mode == Mode.CATCH_UP) {
         arguments.put("spring.kafka.listener.auto-startup", "false");
       }
       try (var app = start(DemoApplication.class, measurement, connections, arguments)) {
-        var outcome = measure(app, setup, measurement, settings, samples, catchUp);
+        var outcome = measure(app, setup, measurement, settings, samples, mode);
         return new Run(
             Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
             settingsOf(app, setup, connections.keySet()),
@@ -178,9 +176,10 @@ final class Runner {
       Measurement measurement,
       Settings settings,
       HoldSamples samples,
-      boolean catchUp)
+      Mode mode)
       throws Exception {
     var listeners = app.getBean(KafkaListenerEndpointRegistry.class);
+    var catchUp = mode == Mode.CATCH_UP;
     if (!catchUp
         && !await(START_LIMIT, () -> haveAllPartitions(listeners, settings.partitions()))) {
       throw new IllegalStateException("The listeners didn't get their partitions.");
@@ -191,7 +190,7 @@ final class Runner {
         var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
       var topic = app.getEnvironment().getRequiredProperty("demo.topic");
       var sampling =
-          samples == null || catchUp
+          samples == null || mode.comparesCost()
               ? null
               : timer.scheduleWithFixedDelay(
                   () -> samples.sample(app.getBean(DataSource.class)), 0, 2, TimeUnit.SECONDS);
@@ -204,7 +203,9 @@ final class Runner {
         meter.start();
         listeners.start();
       } else {
-        var unused = timer.schedule(meter::start, settings.warmUpSeconds(), TimeUnit.SECONDS);
+        if (mode == Mode.STEADY) {
+          var unused = timer.schedule(meter::start, settings.warmUpSeconds(), TimeUnit.SECONDS);
+        }
         var start = Instant.now();
         var measuredFrom = start.plus(settings.warmUp());
         var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
@@ -236,8 +237,8 @@ final class Runner {
                       || (!catchUp
                           && setup.waitsInPartition
                           && progress(admin, group) == measurement.sent()));
-      var usage = meter.stop(measurement.handled());
-      if (samples == null) return measurement.outcome(!finished, null, usage);
+      var usage = mode.comparesCost() ? meter.stop(measurement.handled()) : null;
+      if (setup != Setup.E) return measurement.outcome(!finished, null, usage);
       timer.shutdown();
       if (!timer.awaitTermination(30, TimeUnit.SECONDS))
         throw new IllegalStateException("Hold sampling timed out.");

@@ -63,7 +63,7 @@ Start **benchmarks** in GitHub Actions with scenario B3 and size `trial`. The ot
 
 It compares `E` with `A` while nothing fails. Every run is a process of its own with a new Kafka and PostgreSQL. A and E take turns in pairs, in the order A, E, E, A and so on, so that a drift of the machine doesn't always hit the same one. `smoke` has 2 pairs, `trial` 6 and `full` 10, of each of the first two kinds of run:
 
-1. **Throughput while catching up on a backlog.** The listeners start only when Kafka has every event, so the generator is idle. The backlog is what A handles in 150 seconds at its highest sustained load (`smoke`: 50,000 events), and the same for A and E. The throughput is counted after the first fifth of the backlog, until the first partition runs empty. After that, the partition with the busiest customer would decide it alone. The raw file has the length of that window. A run whose window is shorter than a tenth of `measuredSeconds`, which is 24 seconds in `trial`, is refused.
+1. **Throughput while catching up on a backlog.** The listeners start only when Kafka has every event, so the generator is idle. The backlog is what A handles in 150 seconds at its highest sustained load (`smoke`: 50,000 events), and the same for A and E. The throughput is counted after the first fifth of the backlog, until the first partition runs empty. After that, the partition with the busiest customer would decide it alone. The raw file has the length of that window. A run whose window is shorter than a tenth of `measuredSeconds`, which is 24 seconds in `trial`, is refused, and so is one where the generator used more than 1% as much CPU time as the app.
 2. **The same load for both**, 50% of A's highest sustained load (`smoke`: 100 events/s), for the delays, CPU time and memory.
 3. **Costs per event**, once: one event at a time in a small app of its own, whose handler doesn't use the database.
 
@@ -73,8 +73,9 @@ The lost throughput is (A − E) / A for each pair, and the verdict uses the med
 
 What the numbers include:
 
-- **CPU time** and **allocation** are those of the process from the end of the warm-up until the last event is handled, divided by the events. The generator's thread and its Kafka producer's thread are taken out and shown apart. The rest counts as the app's: also threads that have ended, the JIT compiler, the benchmark's own bookkeeping, and garbage collection, which cleans up after the generator too.
+- **CPU time** and **allocation** are those of the process from the end of the warm-up until the last event is handled, divided by the events. The generator's thread and its Kafka producer's thread are taken out and shown apart. The rest counts as the app's: also threads that have ended, the JIT compiler, the benchmark's own bookkeeping, which is the same for A and E, and garbage collection, which cleans up after the generator too.
 - **Heap** is what is left after a full garbage collection, once every event is handled. It includes the generator and the bookkeeping, so the difference in percent looks smaller than it is.
+- E's held events aren't sampled every two seconds here, unlike in B1 and B2, because A has no such queries. So `holds.peakHeld` is 0.
 - The demo app has **no Micrometer registry**, as in every other benchmark. With one, ORKA also queries the database for its gauges every 30 seconds.
 - Per event, only the consumer thread is counted, from the poll that returns the event to the next poll: calls that save progress at the Kafka client, and statements, commits and rollbacks at JDBC. ORKA's workers and the takeover of the partition aren't in it.
 
