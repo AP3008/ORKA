@@ -31,6 +31,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+/** Kills the demo at a known point and checks progress, holds and handler order across restart. */
 @Execution(ExecutionMode.CONCURRENT)
 class CrashTest {
   private static final KafkaContainer kafka =
@@ -68,6 +69,7 @@ class CrashTest {
     kafka.stop();
   }
 
+  /** G1. Kafka delivers the failed event again when the owner dies before saving progress. */
   @Test
   void g1RunsAgainAfterFailureBeforeProgress() throws Exception {
     crash(BEFORE_PROGRESS);
@@ -78,6 +80,7 @@ class CrashTest {
     assertEquals(1, count("runs where pos=1 and restarted and not worker and succeeded"));
   }
 
+  /** G1. Progress stops at the failed event so it survives a crash before the hold. */
   @Test
   void g1SavesProgressBeforeHolding() throws Exception {
     crash(AFTER_PROGRESS);
@@ -91,6 +94,7 @@ class CrashTest {
     assertEquals(0, count("orka.held_key"));
   }
 
+  /** G5. The progress check catches a hold stored too early with the ADR 0008 safeguard off. */
   @Test
   void g5DetectsHoldBeforeProgress() throws Exception {
     crash(HOLD_FIRST);
@@ -104,6 +108,7 @@ class CrashTest {
     assertEquals(1, count("orka.held_event where state='HELD' and record_offset=1"));
   }
 
+  /** G5. After the hold commits, only a worker runs the event again. */
   @Test
   void g5OnlyWorkerRunsHeldEventAgain() throws Exception {
     crash(AFTER_HOLD);
@@ -114,6 +119,7 @@ class CrashTest {
     assertEquals(1, count("runs where pos=1 and restarted and worker and succeeded"));
   }
 
+  /** G1 and G4. A worker retries the interrupted event once the old lease expires. */
   @Test
   void g1AndG4RetryAfterInterruptedWorkersLeaseExpires() throws Exception {
     crash(DURING_RETRY);
@@ -125,6 +131,7 @@ class CrashTest {
     recoverLeasedEvent();
   }
 
+  /** G2 and G5. The successful deposit repeats before the withdrawal runs. */
   @Test
   void g2AndG5RepeatSuccessInOrderBeforeLiftingHold() throws Exception {
     crash(AFTER_RETRY);

@@ -23,14 +23,28 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 
+/**
+ * Runs the demo until the chosen moment, then signals {@link CrashTest} and waits for SIGKILL.
+ * {@link Failures} and {@link RunLog} run on the handler's thread, so the consumer proxy can
+ * recognize the next {@code commitSync} after a failure and the data source can recognize the
+ * hold's commit. A worker can stop inside the handler or when it asks for a connection to record
+ * success. PostgreSQL keeps the run history across SIGKILL, including the interrupted attempt.
+ */
 class CrashApp {
   enum Moment {
+    /** The handler failed and the owner is about to save progress. */
     BEFORE_PROGRESS,
+    /** Kafka saved progress and the owner has yet to hold the event. */
     AFTER_PROGRESS,
+    /** PostgreSQL committed the hold before a worker could claim it. */
     AFTER_HOLD,
+    /** With the ADR 0008 safeguard off, the app holds the event before saving progress. */
     HOLD_FIRST,
+    /** A worker entered the handler and has yet to write to the ledger. */
     DURING_RETRY,
+    /** The retry succeeded and the worker is about to lift the hold. */
     AFTER_RETRY,
+    /** Run without a forced failure or stop so the partition can recover. */
     RESTART
   }
 
@@ -42,6 +56,8 @@ class CrashApp {
           SAM_WITHDRAWAL);
 
   private static final Moment moment = Moment.valueOf(System.getProperty("moment", "RESTART"));
+
+  /** This thread saw a handler failure and is about to save progress and commit the hold. */
   private static final ThreadLocal<Boolean> failed = ThreadLocal.withInitial(() -> false);
 
   public static void main(String[] args) {
@@ -52,6 +68,7 @@ class CrashApp {
     app.getBean(KafkaListenerEndpointRegistry.class).start();
   }
 
+  /** Handler entry time on the PostgreSQL clock, for comparison with lease expiry. */
   private static final ThreadLocal<Timestamp> entered = new ThreadLocal<>();
 
   @Bean
@@ -101,7 +118,10 @@ class CrashApp {
     };
   }
 
+  /** This worker succeeded, so its next connection records the result. */
   private static final ThreadLocal<Boolean> retrySucceeded = ThreadLocal.withInitial(() -> false);
+
+  /** The Kafka commit that HOLD_FIRST delays until PostgreSQL has committed the hold. */
   private MethodInvocation deferred;
 
   @Bean
