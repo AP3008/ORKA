@@ -1,6 +1,6 @@
 # Stop the partition when too many events are held
 
-Held events pile up during a long outage, so each partition may hold only a limited number: 10,000 by default, set per listener with `maxHeldPerPartition`. At the limit, healthy events still run, but the first event that needs holding stops the consumer thread, which retries every second until there is room. ORKA warns at 80%.
+Held events pile up during a long outage, so each partition may hold only a limited number: 10,000 by default, set per listener with `maxHeldPerPartition`. At the limit, healthy events still run, but the first event that needs holding stops the consumer thread, which waits one second after each failure before trying again. Kafka is polled between tries. ORKA warns at 80%.
 
 While a partition is replaying (ADR 0009), the limit doesn't apply. Workers pause until the replay is over, so a full partition could never make room, and the replay would stop for good. Afterwards the normal limit applies again at once, also if the partition is still above it. The warning at 80% works as always.
 

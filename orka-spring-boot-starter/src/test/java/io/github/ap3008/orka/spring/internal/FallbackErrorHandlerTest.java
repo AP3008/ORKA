@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.spring.internal;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -11,14 +12,48 @@ import java.util.List;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.listener.ListenerExecutionFailedException;
 import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.kafka.support.serializer.DeserializationException;
 import org.springframework.messaging.converter.MessageConversionException;
 
 class FallbackErrorHandlerTest {
+
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void logsEachFallbackOnceEvenWhenTheReasonChangesOrTheThreadStops(CapturedOutput output) {
+    var handler = new FallbackErrorHandler();
+    Consumer<?, ?> consumer = mock();
+    MessageListenerContainer container = mock();
+    for (int partition : List.of(0, 1)) {
+      var record = new ConsumerRecord<>("payments", partition, 5, "sam", "deposit");
+      for (var cause : List.of(new IllegalStateException("secret"), new ClassCastException())) {
+        assertThrows(
+            KafkaException.class,
+            () -> handler.handleRemaining(cause, List.of(record), consumer, container));
+      }
+    }
+    handler.clearThreadStateFor(List.of(new TopicPartition("payments", 0)));
+    assertThat(output)
+        .containsOnlyOnce("ORKA fallback ended for payments-0")
+        .doesNotContain("ORKA fallback ended for payments-1");
+    handler.clearThreadState();
+    handler.clearThreadState();
+    for (int partition : List.of(0, 1)) {
+      assertThat(output)
+          .containsOnlyOnce(
+              "ORKA could not finish the event at position 5 of payments-" + partition)
+          .containsOnlyOnce("ORKA fallback ended for payments-" + partition)
+          .doesNotContain("secret", "sam", "deposit");
+    }
+  }
 
   static List<Exception> failures() {
     return List.of(

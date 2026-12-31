@@ -12,6 +12,8 @@ Healthy events never touch the database: only a partition's owner can add a hold
 | The owner adds a key to its list before it stores the hold | The hold is stored but the answer is lost. The owner doesn't know about it and runs a later event of that key |
 | An owner's call waits until its earlier calls have taken effect or can't any more, or it fails. In PostgreSQL the owner locks `partition_claim` with `for update`, not `for share` | A call the owner gave up on commits late. Its hold appears after the owner was told there is none, and later events overtake it |
 
+If the driver gives up waiting for a commit, the transaction still holds the `partition_claim` lock until it commits or rolls back, so the next owner call waits or fails.
+
 The owner must load a partition's holds before it processes any event from it. If PostgreSQL is down at that moment, the partition waits.
 
 Progress is saved before every stored event, so after a crash at most one stored event can be delivered again: the one at the saved progress. Not skipping it would repeat it in order, which at-least-once delivery allows. The rule stays because a skipped event must never run, and because a replay is detected from the same stored positions (ADR 0009).

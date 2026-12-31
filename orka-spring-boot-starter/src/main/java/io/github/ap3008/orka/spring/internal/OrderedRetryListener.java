@@ -56,6 +56,7 @@ final class OrderedRetryListener<K, V>
     }
   }
 
+  private final FallbackErrorHandler fallback = new FallbackErrorHandler();
   private final HoldStore store;
   private final String group;
   private final RetrySettings retries;
@@ -106,7 +107,7 @@ final class OrderedRetryListener<K, V>
           "ORKA replaces the error handler %s for @OrderedRetry on %s, because it could skip an event."
               .formatted(replaced.getClass().getName(), method));
     }
-    container.setCommonErrorHandler(new FallbackErrorHandler());
+    container.setCommonErrorHandler(listener.fallback);
     return listener;
   }
 
@@ -134,6 +135,7 @@ final class OrderedRetryListener<K, V>
     assignment.lastPosition = record.offset();
     try {
       assignment.owner.arrived(rawEvent(record, parts), () -> callHandler(record, parts));
+      fallback.finished(partition);
     } catch (PartitionLostException e) {
       assignments.remove(partition);
       throw e;
@@ -240,7 +242,7 @@ final class OrderedRetryListener<K, V>
   public void onPartitionsRevoked(@Nullable Collection<TopicPartition> partitions) {
     super.onPartitionsRevoked(partitions);
     if (partitions != null) {
-      owners.get().keySet().removeAll(partitions);
+      forget(partitions);
     }
   }
 
@@ -251,7 +253,12 @@ final class OrderedRetryListener<K, V>
   @Override
   public void onPartitionsAssigned(
       Map<TopicPartition, Long> assignments, ConsumerSeekCallback callback) {
-    owners.get().keySet().removeAll(assignments.keySet());
+    forget(assignments.keySet());
     super.onPartitionsAssigned(assignments, callback);
+  }
+
+  private void forget(Collection<TopicPartition> partitions) {
+    owners.get().keySet().removeAll(partitions);
+    fallback.clearThreadStateFor(partitions);
   }
 }
