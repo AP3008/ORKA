@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -16,6 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
  * @param postgres the settings of PostgreSQL that decide what a write costs
  * @param outcome null for a search
  * @param maximum null for a single run
+ * @param eventCosts null unless this is what they were measured for. Then there is no outcome.
  */
 record Result(
     String size,
@@ -29,7 +31,8 @@ record Result(
     Map<String, String> application,
     Map<String, String> postgres,
     Outcome outcome,
-    MaximumSearch.Maximum maximum) {
+    MaximumSearch.Maximum maximum,
+    List<EventCost> eventCosts) {
 
   static final JsonMapper JSON =
       JsonMapper.builder().enable(SerializationFeature.INDENT_OUTPUT).build();

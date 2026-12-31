@@ -141,7 +141,16 @@ class ReportTest {
             new Delays(1000L * delay, 2000L * delay, 3000L * delay, ""));
     var failing = new Group(new Counts(3, 2, 1, 0, 2, 2, 10), new Delays(500L, 600L, 700L, ""));
     var outcome =
-        new Outcome(null, 0, false, new Counts(100, 100, 0, 0, 0, 0, 0), healthy, failing, null);
+        new Outcome(
+            null,
+            0,
+            false,
+            new Counts(100, 100, 0, 0, 0, 0, 0),
+            healthy,
+            failing,
+            null,
+            null,
+            null);
     return new Result(
             "trial",
             Setup.C,
@@ -154,6 +163,7 @@ class ReportTest {
             Map.of(),
             Map.of(),
             outcome,
+            null,
             null)
         .write(folder);
   }

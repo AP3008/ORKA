@@ -18,7 +18,7 @@ final class Report {
 
   private Report() {}
 
-  private record Range(double median, double low, double high, int decimals) {
+  record Range(double median, double low, double high, int decimals) {
     static Range of(DoubleStream values, int decimals) {
       var sorted = values.sorted().toArray();
       int n = sorted.length;
@@ -26,8 +26,9 @@ final class Report {
           (sorted[(n - 1) / 2] + sorted[n / 2]) / 2, sorted[0], sorted[n - 1], decimals);
     }
 
-    private String number(double value) {
-      if (value > 0 && value < (decimals == 0 ? 0.5 : 0.05)) return decimals == 0 ? "＜1" : "＜0.1";
+    String number(double value) {
+      var unit = BigDecimal.ONE.movePointLeft(decimals);
+      if (value > 0 && value < unit.doubleValue() / 2) return "＜" + unit.toPlainString();
       return BigDecimal.valueOf(value)
           .setScale(decimals, RoundingMode.HALF_UP)
           .stripTrailingZeros()
@@ -66,14 +67,7 @@ final class Report {
   }
 
   static void write(Path folder) throws IOException {
-    List<Result> results;
-    try (var files = Files.list(folder)) {
-      results =
-          files
-              .filter(file -> file.toString().endsWith(".json"))
-              .map(file -> Result.JSON.readValue(file, Result.class))
-              .toList();
-    }
+    var results = read(folder);
     if (results.isEmpty()) throw new IllegalArgumentException("No comparison files.");
     var first = results.getFirst();
     var rows = rows(results);
@@ -93,6 +87,12 @@ final class Report {
                 : "failures after 1 s");
     Files.writeString(folder.resolve("report.md"), markdown(title, load, first, rows));
     Files.writeString(folder.resolve("report.svg"), chart(title + " — " + load, rows));
+  }
+
+  static List<Result> read(Path folder) throws IOException {
+    return Benchmark.resultFiles(folder).stream()
+        .map(file -> Result.JSON.readValue(file, Result.class))
+        .toList();
   }
 
   private static List<Row> rows(List<Result> results) {

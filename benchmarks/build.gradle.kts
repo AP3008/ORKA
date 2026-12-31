@@ -15,6 +15,10 @@ dependencies {
     implementation(libs.spring.boot.starter.kafka)
     implementation(libs.testcontainers.kafka)
     implementation(libs.testcontainers.postgresql)
+
+    "integrationTestImplementation"(testFixtures(project(":orka-core")))
+    "integrationTestImplementation"(libs.testcontainers.kafka)
+    "integrationTestImplementation"(libs.testcontainers.postgresql)
 }
 
 val orkaVersion = "orka.version" to project.version
@@ -23,6 +27,6 @@ tasks.named<JavaExec>("run") {
     systemProperties(orkaVersion)
 }
 
-tasks.test {
+tasks.withType<Test>().configureEach {
     systemProperties(orkaVersion)
 }

@@ -270,7 +270,8 @@ class ResultTest {
         application,
         Map.of("fsync", "on"),
         outcome,
-        maximum);
+        maximum,
+        null);
   }
 
   private static Outcome outcome() {
