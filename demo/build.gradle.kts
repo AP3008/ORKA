@@ -7,6 +7,7 @@ dependencies {
     runtimeOnly(libs.postgresql)
 
     "integrationTestImplementation"(testFixtures(project(":orka-core")))
+    "integrationTestImplementation"(project(":orka-store-postgres"))
     "integrationTestImplementation"(libs.spring.boot.starter.jdbc)
     "integrationTestImplementation"(libs.spring.boot.starter.kafka)
     "integrationTestImplementation"(libs.spring.boot.starter.test)

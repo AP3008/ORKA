@@ -187,7 +187,7 @@ configure(listOf(project(":orka-spring-boot-starter"), project(":demo"))) {
         testClassesDirs = integrationTest.output.classesDirs
         classpath = integrationTest.runtimeClasspath
         addTestOutputListener { _, event ->
-            if (event.message.startsWith("TRADE-OFF:") || event.message.startsWith("CRASH:")) {
+            if (listOf("TRADE-OFF:", "CRASH:", "RANDOM KILLS:").any { event.message.startsWith(it) }) {
                 logger.lifecycle(event.message.trimEnd())
             }
         }
