@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.spring.internal;
 
+import static java.util.stream.Collectors.toSet;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -153,7 +154,10 @@ class RebalanceTest {
     assertNothingLostOrOutOfOrder(Set.of());
   }
 
-  /** G1, G2 and G5: the retry's result is recorded, although another instance is the owner now. */
+  /**
+   * G1, G2 and G5: the retry's result is recorded, although another instance is the owner now. The
+   * other instance's workers don't wait for that.
+   */
   @ParameterizedTest
   @ValueSource(strings = {"classic", "consumer"})
   void anInstanceLeavesDuringARetry(String protocol) throws Exception {
@@ -162,7 +166,7 @@ class RebalanceTest {
     handler =
         (instance, record) -> {
           failing.handle(instance, record);
-          if (record.value().startsWith("fail")) {
+          if (instance.equals("first")) {
             retrying.countDown();
             release.await();
           }
@@ -173,13 +177,17 @@ class RebalanceTest {
     retrying.await();
     var second = start("second", protocol);
     awaitOnePartitionEach(first, second);
-    int left = onlyPartition(first);
-    var sam = "sam " + left;
+    int kept = onlyPartition(first);
+    var sam = "sam " + kept;
+    send(onlyPartition(second), "lee", "fail deposit");
+    await().atMost(TIMEOUT).until(() -> held("lee") == 1);
 
     var leaving = CompletableFuture.runAsync(first.context()::close);
     await().atMost(TIMEOUT).until(() -> second.assigned().size() == 2);
-    send(left, sam, "withdrawal");
-    await().atMost(TIMEOUT).until(() -> held(sam) == 2);
+    send(kept, sam, "withdrawal");
+    retryNow();
+    await().atMost(TIMEOUT).until(() -> held(sam) == 2 && held("lee") == 0);
+    assertThat(runsOf("lee")).containsExactly("second consumer", "second worker");
     assertThat(runsOf(sam)).containsExactly("first consumer");
     assertThat(leaving).isNotDone();
 
@@ -241,11 +249,11 @@ class RebalanceTest {
             throw new IllegalStateException("boom");
           }
         };
-    var busy = "spring.kafka.consumer.properties[max.poll.interval.ms]=6000";
-    var first = start("first", protocol, busy);
+    var shortPollInterval = "spring.kafka.consumer.properties[max.poll.interval.ms]=6000";
+    var first = start("first", protocol, shortPollInterval);
     send(0, "sam", "deposit");
     running.await();
-    var second = start("second", protocol, busy);
+    var second = start("second", protocol, shortPollInterval);
     await().atMost(TIMEOUT).until(() -> runsOf("sam").equals(List.of("second consumer")));
     assertThat(second.assigned()).contains(0);
 
@@ -261,10 +269,15 @@ class RebalanceTest {
     awaitAllHandled();
     assertThat(query("select state from orka.held_event where topic = ?")).isEmpty();
     assertThat(runsOf("sam")).startsWith("second consumer", "first consumer").hasSize(3);
-    assertNothingLostOrOutOfOrder(Set.of(runs.get(1)));
+    var lost =
+        runs.stream()
+            .filter(run -> run.event().equals(new Event("sam", 0)) && !run.succeeded())
+            .collect(toSet());
+    assertThat(lost).extracting(Run::by).containsExactly("first consumer");
+    assertNothingLostOrOutOfOrder(lost);
   }
 
-  /** G1 and G2: the owner still lists Sam as on hold, until the store tells it otherwise. */
+  /** G1, G2 and G4: the owner still lists Sam as on hold, until the store tells it otherwise. */
   @ParameterizedTest
   @ValueSource(strings = {"classic", "consumer"})
   void aWorkerLiftsAHoldOfAnotherInstancesPartition(String protocol) throws Exception {
@@ -276,7 +289,7 @@ class RebalanceTest {
     var sam = "sam " + kept;
     send(kept, sam, "withdrawal");
     await().atMost(TIMEOUT).until(() -> held(sam) == 2);
-    var epoch = epochs();
+    var before = epochs();
 
     first.context().getBean(WorkerLifecycle.class).stop();
     retryNow();
@@ -286,7 +299,7 @@ class RebalanceTest {
 
     assertThat(runsOf(sam))
         .containsExactly("first consumer", "second worker", "second worker", "first consumer");
-    assertThat(epochs()).isEqualTo(epoch);
+    assertThat(epochs()).isEqualTo(before);
     assertNothingLostOrOutOfOrder(Set.of());
   }
 
