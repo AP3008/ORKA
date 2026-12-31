@@ -90,7 +90,10 @@ class UncoveredHoldsWarningTest {
         .contains("WARN", "group orders and topic payments: 2.");
   }
 
-  /** Most of these apps have nothing to do with ORKA's holds. */
+  /**
+   * Most of these apps have nothing to do with ORKA's holds. Flyway warns by itself about a
+   * PostgreSQL version that is newer than it knows.
+   */
   @Test
   void saysNothingWithoutTablesThatItMayRead(CapturedOutput output) throws SQLException {
     var empty = TestDatabase.create();
@@ -119,7 +122,8 @@ class UncoveredHoldsWarningTest {
         .withBean(DataSource.class, () -> h2)
         .run(UncoveredHoldsWarningTest::afterStartup);
 
-    assertThat(output).doesNotContain(LOGGER, " WARN ");
+    assertThat(output.getAll().lines().filter(line -> !line.contains(" WARN org.flywaydb.")))
+        .noneMatch(line -> line.contains(LOGGER) || line.contains(" WARN "));
   }
 
   /** The startup thread doesn't wait for the database either. */
