@@ -200,8 +200,8 @@ final class Runner {
             ends(admin, topic, settings.partitions()).entrySet().stream()
                 .collect(Collectors.toMap(end -> end.getKey().partition(), Map.Entry::getValue));
         measurement.catchUpOn(new Backlog(waiting, settings));
-        meter.start();
         listeners.start();
+        meter.start();
       } else {
         if (mode == Mode.STEADY) {
           var unused = timer.schedule(meter::start, settings.warmUpSeconds(), TimeUnit.SECONDS);
