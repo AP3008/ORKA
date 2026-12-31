@@ -231,31 +231,17 @@ class CrashTest {
   private void run(Moment moment, Callable<Boolean> reached) throws Exception {
     var output = output(moment);
     var process =
-        new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Xmx192m",
-                "-XX:ActiveProcessorCount=2",
-                "-Dmoment=" + moment,
-                "-cp",
-                System.getProperty("demo.classpath"),
-                CrashApp.class.getName(),
-                "--spring.profiles.active=crash",
-                "--demo.setup=orka",
-                "--demo.partitions=1",
-                "--demo.topic=" + scenarioName,
-                "--spring.kafka.bootstrap-servers=" + kafka.getBootstrapServers(),
-                "--spring.kafka.consumer.group-id=" + scenarioName,
-                "--spring.kafka.consumer.properties[session.timeout.ms]=6000",
-                "--spring.kafka.consumer.properties[group.protocol]=classic",
-                "--spring.kafka.listener.auto-startup=false",
-                "--spring.datasource.url=" + url(),
-                "--spring.datasource.username=" + postgres.getUsername(),
-                "--spring.datasource.password=" + postgres.getPassword(),
-                "--logging.level.org.springframework.kafka.support.LoggingProducerListener=OFF",
-                "--logging.level.root=WARN")
-            .redirectErrorStream(true)
-            .redirectOutput(output.toFile())
-            .start();
+        DemoProcess.start(
+            CrashApp.class,
+            output,
+            kafka,
+            postgres,
+            url(),
+            scenarioName,
+            "-Dmoment=" + moment,
+            "--demo.partitions=1",
+            "--spring.kafka.listener.auto-startup=false",
+            "--logging.level.org.springframework.kafka.support.LoggingProducerListener=OFF");
     try {
       await().atMost(Duration.ofSeconds(100)).failFast(() -> !process.isAlive()).until(reached);
       assertTrue(process.destroyForcibly().waitFor(10, TimeUnit.SECONDS));

@@ -5,15 +5,20 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [B1-B2]
+        options: [B1-B2, B3]
+        required: true
+      size:
+        description: B3 only
+        type: choice
+        options: [trial, smoke]
         required: true
       setups:
-        description: Space-separated setups
+        description: B1-B2 only, space-separated setups
         type: string
         default: A B-growing B-fixed C D E
         required: true
       failure:
-        description: Seconds before failure
+        description: B1-B2 only, seconds before failure
         type: choice
         options: ['0', '1']
         required: true
@@ -41,16 +46,25 @@ jobs:
       - shell: bash
         env:
           SCENARIO: ${{ inputs.scenario }}
+          SIZE: ${{ inputs.size }}
           SETUPS: ${{ inputs.setups }}
           FAILURE: ${{ inputs.failure }}
         run: |
-          [[ "$SCENARIO" == B1-B2 ]]
-          read -ra setups <<< "$SETUPS"
-          bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
-          sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
+          case "$SCENARIO" in
+            B1-B2)
+              read -ra setups <<< "$SETUPS"
+              bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
+              sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            B3)
+              ./gradlew -q :benchmarks:run --args="$SIZE B3"
+              cat benchmarks/results/*-B3/report.md >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 1 ;;
+          esac
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: comparison-${{ inputs.failure }}
+          name: ${{ inputs.scenario == 'B3' && format('B3-{0}', inputs.size) || format('comparison-{0}', inputs.failure) }}
           path: benchmarks/results/
           if-no-files-found: error

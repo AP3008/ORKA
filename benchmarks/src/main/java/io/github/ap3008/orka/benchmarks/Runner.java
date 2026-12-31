@@ -3,17 +3,20 @@ package io.github.ap3008.orka.benchmarks;
 import io.github.ap3008.orka.demo.DemoApplication;
 import io.github.ap3008.orka.demo.Failures;
 import io.github.ap3008.orka.demo.RunLog;
+import io.github.ap3008.orka.demo.Traffic;
 import io.github.ap3008.orka.demo.TrafficGenerator;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -48,32 +51,63 @@ final class Runner {
       Versions versions,
       Map<String, String> application,
       Map<String, String> postgres,
-      Outcome outcome) {}
+      Outcome outcome,
+      List<EventCost> eventCosts) {}
 
   private Runner() {}
 
-  static Run run(Setup setup, Settings settings) throws Exception {
+  private interface Work {
+    Run run(KafkaContainer kafka, PostgreSQLContainer postgres, Map<String, String> connections)
+        throws Exception;
+  }
+
+  private static Run withContainers(Work work) throws Exception {
     try (var kafka = new KafkaContainer(KAFKA_IMAGE);
         var postgres = withDurableWrites(new PostgreSQLContainer(POSTGRES_IMAGE))) {
       Startables.deepStart(kafka, postgres).join();
-      var connections =
+      return work.run(
+          kafka,
+          postgres,
           Map.of(
               "spring.kafka.bootstrap-servers", kafka.getBootstrapServers(),
               "spring.datasource.url", postgres.getJdbcUrl(),
               "spring.datasource.username", postgres.getUsername(),
-              "spring.datasource.password", postgres.getPassword());
-      var samples = setup == Setup.E ? new HoldSamples() : null;
+              "spring.datasource.password", postgres.getPassword()));
+    }
+  }
+
+  /** Measures what one event costs its consumer thread, instead of a load. */
+  static Run eventCosts(Settings settings, int rounds) throws Exception {
+    return withContainers((kafka, postgres, connections) -> {
+      var costs = EventCost.run(connections, settings, rounds);
+      return new Run(
+          Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
+          costs.application(),
+          postgresSettings(postgres),
+          null,
+          costs.events());
+    });
+  }
+
+  /** In {@link Mode#CATCH_UP}, the listeners start only once Kafka has every event. */
+  static Run run(Setup setup, Settings settings, Mode mode) throws Exception {
+    return withContainers((kafka, postgres, connections) -> {
+      var samples = setup == Setup.E || mode.comparesCost() ? new HoldSamples() : null;
       var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()), samples);
       var arguments = applicationSettings(setup, settings);
+      if (mode == Mode.CATCH_UP) {
+        arguments.put("spring.kafka.listener.auto-startup", "false");
+      }
       try (var app = start(DemoApplication.class, measurement, connections, arguments)) {
-        var outcome = measure(app, setup, measurement, settings, samples);
+        var outcome = measure(app, setup, measurement, settings, samples, mode);
         return new Run(
             Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
             settingsOf(app, setup, connections.keySet()),
             postgresSettings(postgres),
-            outcome);
+            outcome,
+            null);
       }
-    }
+    });
   }
 
   /** Testcontainers turns {@code fsync} off, which would make every write look too cheap. */
@@ -141,87 +175,130 @@ final class Runner {
       Setup setup,
       Measurement measurement,
       Settings settings,
-      HoldSamples samples)
+      HoldSamples samples,
+      Mode mode)
       throws Exception {
     var listeners = app.getBean(KafkaListenerEndpointRegistry.class);
-    if (!await(START_LIMIT, () -> haveAllPartitions(listeners, settings.partitions()))) {
+    var catchUp = mode == Mode.CATCH_UP;
+    if (!catchUp
+        && !await(START_LIMIT, () -> haveAllPartitions(listeners, settings.partitions()))) {
       throw new IllegalStateException("The listeners didn't get their partitions.");
     }
 
-    try (var timer = Executors.newSingleThreadScheduledExecutor()) {
+    var meter = new Usage.Meter();
+    try (var timer = Executors.newSingleThreadScheduledExecutor();
+        var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
+      var topic = app.getEnvironment().getRequiredProperty("demo.topic");
       var sampling =
-          samples == null
+          samples == null || mode.comparesCost()
               ? null
               : timer.scheduleWithFixedDelay(
                   () -> samples.sample(app.getBean(DataSource.class)), 0, 2, TimeUnit.SECONDS);
-      var start = Instant.now();
-      var measuredFrom = start.plus(settings.warmUp());
-      var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
-      measurement.measureFrom(measuredFrom);
-      for (var customer : settings.namesOfFailingCustomers()) {
-        app.getBean(Failures.class)
-            .add(
-                customer,
-                failureStart,
-                failureStart.plusSeconds(settings.failureSeconds()),
-                Duration.ofSeconds(settings.failureDelaySeconds()));
+      if (catchUp) {
+        fill(settings.traffic(), measurement, app.getBean(TrafficGenerator.class));
+        var waiting =
+            ends(admin, topic, settings.partitions()).entrySet().stream()
+                .collect(Collectors.toMap(end -> end.getKey().partition(), Map.Entry::getValue));
+        measurement.catchUpOn(new Backlog(waiting, settings));
+        listeners.start();
+        meter.start();
+      } else {
+        if (mode == Mode.STEADY) {
+          var unused = timer.schedule(meter::start, settings.warmUpSeconds(), TimeUnit.SECONDS);
+        }
+        var start = Instant.now();
+        var measuredFrom = start.plus(settings.warmUp());
+        var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
+        measurement.measureFrom(measuredFrom);
+        for (var customer : settings.namesOfFailingCustomers()) {
+          app.getBean(Failures.class)
+              .add(
+                  customer,
+                  failureStart,
+                  failureStart.plusSeconds(settings.failureSeconds()),
+                  Duration.ofSeconds(settings.failureDelaySeconds()));
+        }
+        Schedule.send(
+            settings.traffic(),
+            start,
+            InstantSource.system(),
+            Thread::sleep,
+            measurement,
+            app.getBean(TrafficGenerator.class)::send);
       }
-      Schedule.send(
-          settings.traffic(),
-          start,
-          InstantSource.system(),
-          Thread::sleep,
-          measurement,
-          app.getBean(TrafficGenerator.class)::send);
 
       var drainLimit = Duration.ofSeconds(settings.drainLimitSeconds());
-      try (var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
-        var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
-        var finished =
-            await(
-                drainLimit,
-                () ->
-                    measurement.unfinished() == 0
-                        || (setup.waitsInPartition
-                            && progress(admin, group) == measurement.sent()));
-        if (samples == null) return measurement.outcome(!finished);
-        timer.shutdown();
-        if (!timer.awaitTermination(30, TimeUnit.SECONDS))
-          throw new IllegalStateException("Hold sampling timed out.");
-        if (sampling.state() == Future.State.FAILED)
-          throw new IllegalStateException("Hold sampling failed.", sampling.exceptionNow());
-        int limit = HoldSamples.limit(app);
-        if (finished)
-          return measurement.outcome(
-              false, samples.reconcile(limit, Map.of(), Map.of(), Map.of(), 0));
+      var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
+      var finished =
+          await(
+              drainLimit,
+              () ->
+                  measurement.unfinished() == 0
+                      || (!catchUp
+                          && setup.waitsInPartition
+                          && progress(admin, group) == measurement.sent()));
+      var usage = mode.comparesCost() ? meter.stop(measurement.handled()) : null;
+      if (setup != Setup.E) return measurement.outcome(!finished, null, usage);
+      timer.shutdown();
+      if (!timer.awaitTermination(30, TimeUnit.SECONDS))
+        throw new IllegalStateException("Hold sampling timed out.");
+      if (sampling != null && sampling.state() == Future.State.FAILED)
+        throw new IllegalStateException("Hold sampling failed.", sampling.exceptionNow());
+      int limit = HoldSamples.limit(app);
+      if (finished)
+        return measurement.outcome(
+            false, samples.reconcile(limit, Map.of(), Map.of(), Map.of(), 0), usage);
 
-        app.stop();
-        var topic = app.getEnvironment().getRequiredProperty("demo.topic");
-        var request =
-            IntStream.range(0, settings.partitions())
-                .boxed()
-                .collect(
-                    Collectors.toMap(
-                        partition -> new TopicPartition(topic, partition),
-                        partition -> OffsetSpec.latest()));
-        var ends =
-            admin.listOffsets(request).all().get().entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
-        var progress =
-            admin
-                .listConsumerGroupOffsets(group)
-                .partitionsToOffsetAndMetadata()
-                .get()
-                .entrySet()
-                .stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
-        var held = HoldSamples.held(app.getBean(DataSource.class));
-        synchronized (measurement) {
-          return measurement.outcome(
-              true, samples.reconcile(limit, progress, ends, held, measurement.unfinished()));
-        }
+      app.stop();
+      var ends = ends(admin, topic, settings.partitions());
+      var progress =
+          admin
+              .listConsumerGroupOffsets(group)
+              .partitionsToOffsetAndMetadata()
+              .get()
+              .entrySet()
+              .stream()
+              .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
+      var held = HoldSamples.held(app.getBean(DataSource.class));
+      synchronized (measurement) {
+        return measurement.outcome(
+            true, samples.reconcile(limit, progress, ends, held, measurement.unfinished()), usage);
       }
     }
+  }
+
+  /** Sends every event at once and returns when Kafka has them, so the generator is idle after. */
+  private static void fill(Traffic traffic, Measurement measurement, TrafficGenerator generator)
+      throws InterruptedException {
+    measurement.measureFrom(Instant.MIN);
+    var acknowledged = new AtomicLong();
+    traffic.stream()
+        .forEach(event -> {
+          var now = Instant.now();
+          measurement.sent(event, now, now);
+          var unused =
+              generator
+                  .send(event, now)
+                  .whenComplete((result, failure) -> {
+                    if (failure == null) acknowledged.incrementAndGet();
+                  });
+        });
+    if (!await(START_LIMIT, () -> acknowledged.get() == measurement.sent())) {
+      throw new IllegalStateException("Kafka doesn't have the whole backlog.");
+    }
+  }
+
+  private static Map<TopicPartition, Long> ends(Admin admin, String topic, int partitions)
+      throws Exception {
+    var request =
+        IntStream.range(0, partitions)
+            .boxed()
+            .collect(
+                Collectors.toMap(
+                    partition -> new TopicPartition(topic, partition),
+                    partition -> OffsetSpec.latest()));
+    return admin.listOffsets(request).all().get().entrySet().stream()
+        .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().offset()));
   }
 
   /**

@@ -73,6 +73,7 @@ final class Measurement extends RunLog {
   private Instant measuredFrom = Instant.MAX;
   private long failedSends;
   private final HoldSamples samples;
+  private Backlog backlog;
 
   Measurement(Set<String> failingCustomers) {
     this(failingCustomers, null);
@@ -86,6 +87,11 @@ final class Measurement extends RunLog {
   /** Ends the warm-up at this time. Call it before the first event is sent. */
   synchronized void measureFrom(Instant start) {
     measuredFrom = start;
+  }
+
+  /** Also measures the throughput. Call it before the listeners start. */
+  synchronized void catchUpOn(Backlog waiting) {
+    backlog = waiting;
   }
 
   /** Notes an event that is about to be sent. */
@@ -124,6 +130,7 @@ final class Measurement extends RunLog {
       return;
     }
     if (samples != null) samples.handled(run.partition(), run.offset());
+    if (backlog != null) backlog.handled(run.partition(), System.nanoTime());
     customer.handled.set(number);
     customer.lastHandled = number;
     customer.lastHandledAt = run.finishTime();
@@ -141,6 +148,11 @@ final class Measurement extends RunLog {
     return warmUp.sent + healthy.sent + failing.sent;
   }
 
+  /** How many events that aren't of the warm-up had a successful run. */
+  synchronized long handled() {
+    return healthy.handled + failing.handled;
+  }
+
   /** How many events, also of the warm-up, have no successful run yet. */
   synchronized long unfinished() {
     return sent() - warmUp.handled - healthy.handled - failing.handled;
@@ -151,10 +163,10 @@ final class Measurement extends RunLog {
    *     dropped them.
    */
   synchronized Outcome outcome(boolean gaveUp) {
-    return outcome(gaveUp, null);
+    return outcome(gaveUp, null, null);
   }
 
-  synchronized Outcome outcome(boolean gaveUp, HoldSamples.Summary holds) {
+  synchronized Outcome outcome(boolean gaveUp, HoldSamples.Summary holds, Usage usage) {
     return new Outcome(
         Delays.of(generatorBehind),
         failedSends,
@@ -162,7 +174,9 @@ final class Measurement extends RunLog {
         warmUp.counts(gaveUp),
         healthy.group(gaveUp),
         failing.group(gaveUp),
-        holds);
+        holds,
+        usage,
+        backlog == null ? null : backlog.summary());
   }
 
   private Tally tally(String customer, Instant scheduled) {
