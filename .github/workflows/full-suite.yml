@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: First seed of the random runs. Random if empty.
+        description: First seed of the random runs, and the seed of the random kills. Random if empty.
         type: string
 
 permissions:
@@ -108,6 +108,38 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-java-${{ matrix.java }}-postgres-${{ matrix.postgres }}-reports
+          path: "**/build/reports/"
+
+  random-kills:
+    name: 100 random kills
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Run them
+        shell: bash
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          ./gradlew :demo:integrationTest --tests '*.RandomKillsTest' \
+            -Dorka.random.kills=100 -Dorka.random.seed="$SEED" | tee full-suite.log
+      - name: Show the result, and check that they all ran
+        if: always()
+        shell: bash
+        run: |
+          grep "^RANDOM KILLS: " full-suite.log | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -q "^RANDOM KILLS: 100 with seed .* events sent, 0 lost, 0 out of order, " full-suite.log
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: random-kills-reports
           path: "**/build/reports/"
 
   mutation:

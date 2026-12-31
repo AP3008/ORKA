@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
-import io.github.ap3008.orka.core.testing.OrderChecker.Violation;
 import io.github.ap3008.orka.demo.KillHistory.Claim;
 import io.github.ap3008.orka.demo.KillHistory.LoggedRun;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
@@ -49,7 +48,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Runs two instances of the demo under steady traffic with random failures, and kills one of them
  * with SIGKILL again and again. Runs only if the system property {@code orka.random.kills} says how
- * often, because each kill takes about 15 seconds. {@code orka.random.seed} repeats a {@link
+ * often, because each kill takes about 10 seconds. {@code orka.random.seed} repeats a {@link
  * KillPlan}:
  *
  * <pre>{@code
@@ -201,8 +200,7 @@ class RandomKillsTest {
     if (unsettled != null) {
       throw unsettled;
     }
-    assertEquals(
-        List.of(), history.report().violations().stream().map(Violation::guarantee).toList());
+    assertTrue(history.report().violations().isEmpty(), history::toString);
     assertEquals(arrivals.size(), count("ledger"));
   }
 
