@@ -171,7 +171,7 @@ project(":orka-spring-boot-starter") {
     }
 }
 
-configure(listOf(project(":orka-spring-boot-starter"), project(":demo"))) {
+configure(listOf(project(":orka-spring-boot-starter"), project(":demo"), project(":benchmarks"))) {
     val integrationTest = the<SourceSetContainer>().create("integrationTest")
 
     configurations["integrationTestImplementation"].extendsFrom(configurations["testImplementation"])
