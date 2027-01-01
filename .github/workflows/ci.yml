@@ -42,9 +42,19 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: 25
+          java-version: |
+            21
+            25
           cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            gradle/*.versions.toml
+            sample/gradle.properties
       - run: ./gradlew integrationTest --parallel
+      - run: ./gradlew publishToMavenLocal -x signMavenPublication
+      - run: ./gradlew test
+        working-directory: sample
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
