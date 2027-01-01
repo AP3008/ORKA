@@ -48,9 +48,8 @@ jobs:
           cache: gradle
           cache-dependency-path: |
             **/*.gradle*
-            **/gradle-wrapper.properties
             gradle/*.versions.toml
-            sample/gradle.properties
+            .github/workflows/ci.yml
       - run: ./gradlew integrationTest --parallel
       - run: ./gradlew publishToMavenLocal
       - run: ./gradlew test
