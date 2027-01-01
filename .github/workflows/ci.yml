@@ -52,7 +52,7 @@ jobs:
             gradle/*.versions.toml
             sample/gradle.properties
       - run: ./gradlew integrationTest --parallel
-      - run: ./gradlew publishToMavenLocal -x signMavenPublication
+      - run: ./gradlew publishToMavenLocal
       - run: ./gradlew test
         working-directory: sample
       - if: failure()
