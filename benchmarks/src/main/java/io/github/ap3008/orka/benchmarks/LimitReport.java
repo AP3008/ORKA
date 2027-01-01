@@ -83,7 +83,7 @@ final class LimitReport {
               Locale.ROOT,
               "| %,d | %s%% | %s | %s (%s) | %s |\n",
               point.customers(),
-              new Range(0, 0, 0, 1).number(point.failingPercent()),
+              Range.rounded(point.failingPercent(), 1),
               point.rows().get(Setup.E).p99OfAll(),
               best.number(best.median()),
               point.best(),
@@ -92,8 +92,22 @@ final class LimitReport {
     text.append(
         """
 
-        **Every newly failing customer costs one failed run on the consumer thread, also with ORKA.** Until that run ends, every customer of the partition waits. With failures after 1 s, 1,000 failing customers on 12 consumer threads add up to about 83 s for each thread.
+        **Every newly failing customer costs one failed run on the consumer thread, also with ORKA.** Until that run ends, every customer of the partition waits.\
         """);
+    if (first.settings().failureDelaySeconds() > 0) {
+      int customers = points.getLast().customers();
+      int threads = first.settings().consumerThreads();
+      text.append(
+          String.format(
+              Locale.ROOT,
+              " Here, %,d failing customer%s on %d consumer threads add up to about %s s for each thread.",
+              customers,
+              customers == 1 ? "" : "s",
+              threads,
+              Range.rounded(
+                  (double) customers * first.settings().failureDelaySeconds() / threads, 1)));
+    }
+    text.append("\n");
     for (var point : points) {
       text.append(
           String.format(

@@ -28,7 +28,7 @@ final class HoldSamples {
 
   private final Map<Integer, BitSet> handled = new HashMap<>();
   private int peak;
-  private long retried;
+  private long handledByWorkers;
   private FallbackLog fallbacks;
   private Recovery recovery;
 
@@ -81,7 +81,7 @@ final class HoldSamples {
 
   /** Call it on the thread that handled the event. Only ORKA's workers handle held events. */
   synchronized void handled(int partition, long offset) {
-    if (Thread.currentThread().getName().matches("orka-.*-worker-.*")) retried++;
+    if (Thread.currentThread().getName().matches("orka-.*-worker-.*")) handledByWorkers++;
     handled.computeIfAbsent(partition, unused -> new BitSet()).set(Math.toIntExact(offset));
   }
 
@@ -115,6 +115,6 @@ final class HoldSamples {
         pending,
         unfinished - held - pending,
         fallbacks == null ? null : fallbacks.summary(),
-        recovery == null ? null : recovery.summary(retried + held));
+        recovery == null ? null : recovery.summary(handledByWorkers + held));
   }
 }

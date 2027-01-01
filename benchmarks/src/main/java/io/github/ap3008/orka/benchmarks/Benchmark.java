@@ -53,8 +53,14 @@ public final class Benchmark {
       RecoveryRuns.run(args[0], RESULTS);
       return;
     }
-    if (args.length >= 2 && args.length <= 3 && args[1].equals("B5")) {
-      LimitRuns.run(args[0], args.length == 3 ? args[2] : "failureDelaySeconds=0", RESULTS);
+    if ((args.length == 2 || args.length == 3) && args[1].equals("B5")) {
+      int failureDelaySeconds =
+          switch (args.length == 2 ? "failureDelaySeconds=0" : args[2]) {
+            case "failureDelaySeconds=0" -> 0;
+            case "failureDelaySeconds=1" -> 1;
+            default -> throw new IllegalArgumentException(USAGE);
+          };
+      LimitRuns.run(args[0], failureDelaySeconds, RESULTS);
       return;
     }
     var words = new ArrayList<>(List.of(args));

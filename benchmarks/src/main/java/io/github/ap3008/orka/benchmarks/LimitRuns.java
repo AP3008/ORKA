@@ -13,14 +13,10 @@ final class LimitRuns {
   private LimitRuns() {}
 
   /**
-   * Runs everything and writes the report into the same folder as the raw files.
-   *
-   * @param failureDelay the setting {@code failureDelaySeconds} of every run, as an argument
+   * Runs everything and writes the report into the same folder as the raw files. Two rounds of
+   * {@code trial} fit into one job, and three might not.
    */
-  static void run(String size, String failureDelay, Path results) throws Exception {
-    if (!failureDelay.matches("failureDelaySeconds=[01]")) {
-      throw new IllegalArgumentException("Use failureDelaySeconds=0 or failureDelaySeconds=1.");
-    }
+  static void run(String size, int failureDelaySeconds, Path results) throws Exception {
     int rounds = Runs.rounds(size, 1, 2, 5);
     var smoke = size.equals("smoke");
     var runs = new Runs(size, "B5", results);
@@ -34,7 +30,7 @@ final class LimitRuns {
                   setup.toString(),
                   "firstFailingCustomer=" + (smoke ? 10 : 100),
                   "failingCustomers=" + customers,
-                  failureDelay));
+                  "failureDelaySeconds=" + failureDelaySeconds));
         }
       }
     }

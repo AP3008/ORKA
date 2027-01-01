@@ -35,6 +35,10 @@ final class Report {
     }
 
     String number(double value) {
+      return rounded(value, decimals);
+    }
+
+    static String rounded(double value, int decimals) {
       if (Double.isInfinite(value)) return "not finished";
       var unit = BigDecimal.ONE.movePointLeft(decimals);
       if (value > 0 && value < unit.doubleValue() / 2) return "＜" + unit.toPlainString();
