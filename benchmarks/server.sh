@@ -55,15 +55,22 @@ check_machine() {
     fail "Refused: other work uses $percent% of the CPUs. A new server may still be updating itself. Try again in some minutes."
 }
 
+has_private_ports() {
+  [[ "$(docker network inspect bridge \
+    --format '{{index .Options "com.docker.network.bridge.host_binding_ipv4"}}')" == 127.0.0.1 ]]
+}
+
 keep_ports_private() {
   local config=/etc/docker/daemon.json
-  if [[ ! -e "$config" ]]; then
-    mkdir -p /etc/docker
-    echo '{"ip": "127.0.0.1"}' >"$config"
+  if ! has_private_ports; then
+    if [[ ! -e "$config" ]]; then
+      mkdir -p /etc/docker
+      echo '{"ip": "127.0.0.1"}' >"$config"
+    fi
     systemctl restart docker
+    has_private_ports ||
+      fail "Refused: add \"ip\": \"127.0.0.1\" to $config, or Kafka and PostgreSQL are open to the internet."
   fi
-  grep -Eq '"ip": *"127\.0\.0\.1"' "$config" ||
-    fail "Refused: add \"ip\": \"127.0.0.1\" to $config and restart Docker, or Kafka and PostgreSQL are open to the internet."
 }
 
 get_code() {
