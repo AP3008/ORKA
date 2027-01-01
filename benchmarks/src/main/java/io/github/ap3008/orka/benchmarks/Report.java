@@ -118,9 +118,11 @@ final class Report {
   }
 
   static String label(Result result) {
-    return result.size().equals("trial")
-        ? "trial run on a shared machine, not a headline result"
-        : result.size();
+    return label(result.size());
+  }
+
+  static String label(String size) {
+    return size.equals("trial") ? "trial run on a shared machine, not a headline result" : size;
   }
 
   static String failures(Result result) {

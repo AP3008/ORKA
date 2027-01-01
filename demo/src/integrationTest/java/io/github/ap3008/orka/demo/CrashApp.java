@@ -1,5 +1,6 @@
 package io.github.ap3008.orka.demo;
 
+import static io.github.ap3008.orka.demo.KillableApp.worker;
 import static io.github.ap3008.orka.demo.OnePartitionTraffic.*;
 
 import com.zaxxer.hikari.HikariDataSource;
@@ -91,10 +92,6 @@ class CrashApp {
         }
       }
     };
-  }
-
-  static boolean worker() {
-    return Thread.currentThread().getName().contains("-worker-");
   }
 
   @Bean

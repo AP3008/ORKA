@@ -133,6 +133,28 @@ ORKA clearly helped up to 100 failing customers from rank 100. At 1,000, it was 
 - **Inferred, failures after 1 s:** the consumer threads were busy with first failures. Each run with 1,000 customers had 952 failed runs of 1 s. The 12 consumer threads and ORKA's 4 workers together have time for about 960 in the 60 s that the failure lasts. The samples found at most 198 events held in the fullest partition.
 - **Inferred, instant failures:** storing the holds on the consumer thread was the bottleneck. About 1,900 events/s belonged to failing customers. The raw files don't show where the time went, so they don't prove this.
 
+## Whether ORKA survives crashes (B6)
+
+Start **benchmarks** in GitHub Actions with scenario B6 and size `trial`. This is a **trial run on a shared machine, not a headline result**. On a dedicated machine, with a clean checkout:
+
+```sh
+./gradlew :benchmarks:run --args='full B6'
+```
+
+Two instances of the demo app run with `E`, and then with `D`, each with a new Kafka and PostgreSQL. One of the two is killed with SIGKILL, started again, and after a random wait of less than 5 seconds the next kill follows. `trial` and `full` have 100 kills for each setup, and `smoke` has 2. To write the report again: `./gradlew :benchmarks:run --args='report B6 results/<folder>'`.
+
+- **The seed is always 1**, for both setups. It decides the traffic (20 events/s of 50 customers), which runs fail (1 in 10) and which app is killed after which wait, but not how the two apps interleave.
+- **The handler takes 20 ms before its database write and 20 ms after it.** With a handler of 3 ms, hardly any kill would hit a run in progress. At this traffic, each app has a run in progress a bit less than half of the time.
+- **An event can have its effect more than once.** `repeats` are successful runs of events that had already succeeded. A run that a kill cut short after its database write (`runsCutAfterEffect`) isn't one of them, but its event runs again too. The report always shows both.
+- **`outOfOrder`** are events that started before an earlier event of their customer had succeeded. **`gaps`** are successful runs whose next successful run of the same customer skipped an event. A customer whose last successful run isn't their newest event counts as one more gap. For `D`, the second is mostly the first seen from another side.
+- **`lateRuns`** finished after another app had taken over the partition or lease. They don't count as lost, out of order, gaps or repeats. Triggers on ORKA's tables show who took over what and when. `D` doesn't use those tables, so its `lateRuns` is null and none of its runs is left out.
+- **`millisUntilFlowing`** is the time from a kill until, on every partition of the main topic, a living app has finished a run that started after the kill. It is mostly the session timeout, which is 6 s here and 45 s by default in Kafka's clients.
+- **`D` has 8 attempts**, so at 1 failure in 10 it gives up on about one event in 100 million. An event that it loses here was lost in some other way.
+- The settings are under `application`. Unlike in the other scenarios, the connection pool has its default of 10, and the apps log warnings. The events are made up.
+- Only the apps are killed. Kafka and PostgreSQL keep running, on the same machine.
+
+`E.json` and `D.json` have the settings, the counts and one entry for each kill. The folders `E` and `D` next to them have the whole history: every event sent, every run, every takeover and the output of the apps. If ORKA loses an event or runs one out of order, or if a run never finishes, the job saves the files of that run and fails, without another run or a report. If an app dies by itself, only the history is saved.
+
 ## Choosing the load
 
 `trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:

@@ -4,6 +4,7 @@ import static io.github.ap3008.orka.core.testing.OrderChecker.Guarantee.G1_NO_LO
 
 import io.github.ap3008.orka.core.testing.OrderChecker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
+import io.github.ap3008.orka.core.testing.OrderChecker.Guarantee;
 import io.github.ap3008.orka.core.testing.OrderChecker.Report;
 import io.github.ap3008.orka.core.testing.OrderChecker.Run;
 import java.time.Instant;
@@ -12,9 +13,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 /**
- * The verdict on a finished {@link RandomKillsTest} or {@link FrozenInstanceTest}.
+ * The verdict on the history of apps that were killed or frozen.
  *
  * @param cutShort handler runs that a kill ended; they count as failed, even if the kill came after
  *     their effect
@@ -24,18 +26,28 @@ record KillHistory(int events, Report report, long cutShort) {
   /**
    * One run of the handler in one of the apps.
    *
+   * @param topic where the event came from, which may be a retry topic
    * @param worker whether a worker ran it, and not the partition's owner
    * @param finish when the process died, if the run was cut short
+   * @param finishTime the same moment on PostgreSQL's clock, or null if the run was cut short
+   * @param hadEffect whether it wrote to the ledger, or would have if the event wasn't there yet
    */
   record LoggedRun(
       Event event,
+      String topic,
       int partition,
       String app,
       boolean worker,
       Instant start,
       Instant finish,
-      boolean succeeded,
-      boolean cutShort) {}
+      Instant finishTime,
+      boolean hadEffect,
+      boolean succeeded) {
+
+    boolean cutShort() {
+      return finishTime == null;
+    }
+  }
 
   /**
    * An app changed who may run events, as PostgreSQL saw it.
@@ -62,6 +74,17 @@ record KillHistory(int events, Report report, long cutShort) {
           .computeIfAbsent(new Place(claim.partition(), claim.key()), place -> new TreeMap<>())
           .put(claim.time(), claim.app());
     }
+    return judge(
+        arrivals, runs, run -> !run.app().equals(claimant(claimants, run)) && !run.cutShort());
+  }
+
+  /** Judges every run and excludes none, for an app without ORKA, where nobody makes claims. */
+  static KillHistory judgeWithoutClaims(List<Event> arrivals, List<LoggedRun> runs) {
+    return judge(arrivals, runs, run -> false);
+  }
+
+  private static KillHistory judge(
+      List<Event> arrivals, List<LoggedRun> runs, Predicate<LoggedRun> ownershipLost) {
     var history =
         runs.stream()
             .map(run ->
@@ -70,7 +93,7 @@ record KillHistory(int events, Report report, long cutShort) {
                     run.start(),
                     run.finish(),
                     run.succeeded(),
-                    !run.app().equals(claimant(claimants, run)) && !run.cutShort()))
+                    ownershipLost.test(run)))
             .toList();
     return new KillHistory(
         arrivals.size(),
@@ -87,8 +110,8 @@ record KillHistory(int events, Report report, long cutShort) {
     return last.getValue();
   }
 
-  private long lost() {
-    return report.violations().stream().filter(v -> v.guarantee() == G1_NO_LOSS).count();
+  int count(Guarantee guarantee) {
+    return (int) report.violations().stream().filter(v -> v.guarantee() == guarantee).count();
   }
 
   /** Out of order counts every G2 and G5 violation. A lost event can cause some of them too. */
@@ -97,8 +120,8 @@ record KillHistory(int events, Report report, long cutShort) {
     return "%d events sent, %d lost, %d out of order, %d repeats, %d excluded, %d cut short"
         .formatted(
             events,
-            lost(),
-            report.violations().size() - lost(),
+            count(G1_NO_LOSS),
+            report.violations().size() - count(G1_NO_LOSS),
             report.repeats(),
             report.excluded(),
             cutShort);

@@ -60,7 +60,7 @@ class KillHistoryTest {
   @Test
   void g1CutShortRunIsNoSuccess() {
     owner("app-1", DEPOSIT, 1, 2);
-    runs.add(new LoggedRun(WITHDRAWAL, 0, "app-1", false, at(3), at(4), false, true));
+    cutShort("app-1", WITHDRAWAL, 3, 4);
 
     assertSummary("2 events sent, 1 lost, 1 out of order, 0 repeats, 0 excluded, 1 cut short");
   }
@@ -79,7 +79,7 @@ class KillHistoryTest {
   /** G2. Nobody saw when a run that was cut short ended, so its early start still counts. */
   @Test
   void g2NeverExcludesARunThatWasCutShort() {
-    runs.add(new LoggedRun(WITHDRAWAL, 0, "app-1", false, at(1), at(8), false, true));
+    cutShort("app-1", WITHDRAWAL, 1, 8);
     claims.add(new Claim(0, null, "app-2", at(3)));
     owner("app-2", DEPOSIT, 4, 5);
     owner("app-2", WITHDRAWAL, 6, 7);
@@ -109,6 +109,18 @@ class KillHistoryTest {
     assertSummary("2 events sent, 0 lost, 0 out of order, 0 repeats, 1 excluded, 0 cut short");
   }
 
+  /** Retry topics have no claims, so none of their runs may be left out. */
+  @Test
+  void withoutClaimsEveryRunCounts() {
+    owner("app-2", DEPOSIT, 4, 5);
+    owner("app-2", WITHDRAWAL, 6, 7);
+    owner("app-1", DEPOSIT, 2, 8);
+
+    assertEquals(
+        "2 events sent, 0 lost, 1 out of order, 1 repeats, 0 excluded, 0 cut short",
+        KillHistory.judgeWithoutClaims(List.of(DEPOSIT, WITHDRAWAL), runs).toString());
+  }
+
   @Test
   void aRunWithoutAnyClaimIsAnError() {
     worker("app-1", DEPOSIT, 1, 2);
@@ -117,11 +129,31 @@ class KillHistoryTest {
   }
 
   private void owner(String app, Event event, int start, int finish) {
-    runs.add(new LoggedRun(event, 0, app, false, at(start), at(finish), true, false));
+    add(event, app, false, start, finish, true);
   }
 
   private void worker(String app, Event event, int start, int finish) {
-    runs.add(new LoggedRun(event, 0, app, true, at(start), at(finish), true, false));
+    add(event, app, true, start, finish, true);
+  }
+
+  private void cutShort(String app, Event event, int start, int death) {
+    add(event, app, false, start, death, false);
+  }
+
+  private void add(
+      Event event, String app, boolean worker, int start, int finish, boolean finished) {
+    runs.add(
+        new LoggedRun(
+            event,
+            "payments",
+            0,
+            app,
+            worker,
+            at(start),
+            at(finish),
+            finished ? at(finish) : null,
+            finished,
+            finished));
   }
 
   private KillHistory history() {

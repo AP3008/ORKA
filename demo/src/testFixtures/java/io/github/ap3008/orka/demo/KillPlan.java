@@ -7,13 +7,17 @@ import java.util.SplittableRandom;
 import java.util.stream.Stream;
 
 /**
- * Everything about a {@link RandomKillsTest} that comes from its seed: the traffic, which handler
- * runs fail, and which app is killed when. How the two apps interleave is up to the machine, so the
- * same seed never repeats a run exactly.
+ * Everything about {@link RandomKills} that comes from its seed: the traffic, which handler runs
+ * fail, and which app is killed when. How the two apps interleave is up to the machine, so the same
+ * seed never repeats a run exactly.
  */
-record KillPlan(long seed) {
+public record KillPlan(long seed) {
 
-  private static final long LONGEST_WAIT_MILLIS = 5_000;
+  /** Less than this passes between the moment both apps work again and the next kill. */
+  public static final long LONGEST_WAIT_MILLIS = 5_000;
+
+  /** One handler run in this many fails. */
+  public static final int RUNS_PER_FAILURE = 10;
 
   /**
    * One kill.
@@ -31,14 +35,14 @@ record KillPlan(long seed) {
         .toList();
   }
 
-  /** Lasts longer than the test may take, so that it never runs dry. */
-  Traffic traffic() {
+  /** Lasts longer than a run may take, so that it never runs dry. */
+  public Traffic traffic() {
     return new Traffic(50, 20, Duration.ofHours(2), seed);
   }
 
-  /** Whether a run fails, which one in ten does. */
+  /** Whether a run fails. */
   boolean fails(PaymentEvent event, int earlierRuns) {
     var id = event.eventId().getMostSignificantBits();
-    return new SplittableRandom(seed ^ id ^ earlierRuns).nextInt(10) == 0;
+    return new SplittableRandom(seed ^ id ^ earlierRuns).nextInt(RUNS_PER_FAILURE) == 0;
   }
 }

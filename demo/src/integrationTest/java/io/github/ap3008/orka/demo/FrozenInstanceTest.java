@@ -260,6 +260,7 @@ class FrozenInstanceTest {
             url,
             name,
             "-Dtest.pid=" + ProcessHandle.current().pid(),
+            "--demo.setup=orka",
             "--demo.partitions=1",
             "--demo.instance-id=" + app,
             "--spring.datasource.hikari.data-source-properties.ApplicationName=" + app,

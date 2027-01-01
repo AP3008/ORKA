@@ -239,6 +239,7 @@ class CrashTest {
             url(),
             scenarioName,
             "-Dmoment=" + moment,
+            "--demo.setup=orka",
             "--demo.partitions=1",
             "--spring.kafka.listener.auto-startup=false",
             "--logging.level.org.springframework.kafka.support.LoggingProducerListener=OFF");

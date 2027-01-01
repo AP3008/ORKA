@@ -29,10 +29,10 @@ class FreezableApp {
             "select exists (select from blocked where app = ? and worker = ?)",
             Boolean.class,
             app,
-            CrashApp.worker())) {
+            KillableApp.worker())) {
           Thread.sleep(50);
         }
-        if (!CrashApp.worker()) {
+        if (!KillableApp.worker()) {
           throw new IllegalStateException("Chosen failure");
         }
       }

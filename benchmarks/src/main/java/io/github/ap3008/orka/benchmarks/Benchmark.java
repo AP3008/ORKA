@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runs one benchmark and writes one result file, or runs all of B3, B4 or B5, or writes a report.
- * {@code benchmarks/README.md} shows how.
+ * Runs one benchmark and writes one result file, or runs all of B3, B4, B5 or B6, or writes a
+ * report. {@code benchmarks/README.md} shows how.
  */
 public final class Benchmark {
 
@@ -20,7 +20,7 @@ public final class Benchmark {
       Map.of("failureSeconds", "0", "failingCustomers", "0");
 
   private static final String USAGE =
-      "Use: <size> B3|B4, or <size> B5 [failureDelaySeconds=1], or report [B3|B4|B5] <folder>, or"
+      "Use: <size> B3|B4|B6, or <size> B5 [failureDelaySeconds=1], or report [B3|B4|B5|B6] <folder>, or"
           + " [find-maximum|catch-up|steady|event-costs]"
           + " <size> <setup> [maximum=<file>] [folder=<folder>] [<setting>=<number> ...]";
 
@@ -41,6 +41,7 @@ public final class Benchmark {
         case "B3" -> CostReport.write(folder);
         case "B4" -> RecoveryReport.write(folder);
         case "B5" -> LimitReport.write(folder);
+        case "B6" -> KillReport.write(folder);
         default -> throw new IllegalArgumentException(USAGE);
       }
       return;
@@ -51,6 +52,10 @@ public final class Benchmark {
     }
     if (args.length == 2 && args[1].equals("B4")) {
       RecoveryRuns.run(args[0], RESULTS);
+      return;
+    }
+    if (args.length == 2 && args[1].equals("B6")) {
+      KillRuns.run(args[0], RESULTS);
       return;
     }
     if ((args.length == 2 || args.length == 3) && args[1].equals("B5")) {

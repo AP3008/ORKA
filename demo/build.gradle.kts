@@ -1,3 +1,7 @@
+plugins {
+    `java-test-fixtures`
+}
+
 dependencies {
     implementation(project(":orka-spring-boot-starter"))
     implementation(platform(libs.spring.boot.dependencies))
@@ -6,6 +10,16 @@ dependencies {
     implementation(libs.spring.boot.starter.kafka)
     runtimeOnly(libs.postgresql)
 
+    testFixturesImplementation(testFixtures(project(":orka-core")))
+    testFixturesImplementation(project(":orka-store-postgres"))
+    testFixturesImplementation(platform(libs.spring.boot.dependencies))
+    testFixturesImplementation(libs.spring.boot.starter.jackson)
+    testFixturesImplementation(libs.spring.boot.starter.jdbc)
+    testFixturesImplementation(libs.spring.boot.starter.kafka)
+    testFixturesImplementation(libs.testcontainers.kafka)
+    testFixturesImplementation(libs.testcontainers.postgresql)
+
+    "integrationTestImplementation"(testFixtures(project))
     "integrationTestImplementation"(testFixtures(project(":orka-core")))
     "integrationTestImplementation"(project(":orka-store-postgres"))
     "integrationTestImplementation"(libs.spring.boot.starter.jdbc)
