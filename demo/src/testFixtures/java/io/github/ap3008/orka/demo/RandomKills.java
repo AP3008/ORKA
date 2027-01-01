@@ -58,8 +58,9 @@ public final class RandomKills implements AutoCloseable {
    * @param finished whether every event was finished in time. If not, the unfinished ones are in
    *     {@code lost}.
    * @param outOfOrder events that started before an earlier one of their customer had succeeded
-   * @param gaps successful runs whose next successful run of the same customer skipped an event.
-   *     Mostly another view of the same broken order, but it also finds repeats out of order.
+   * @param gaps successful runs whose next successful run of the same customer skipped an event,
+   *     and customers whose last successful run isn't their newest event. Mostly another view of
+   *     the same broken order, but it also finds repeats out of order.
    * @param repeats successful runs of events that had already succeeded. A run that was cut short
    *     doesn't count as successful, even if it had its effect.
    * @param lateRuns runs by an app that had lost its partition or lease, or null without ORKA,
