@@ -142,6 +142,38 @@ jobs:
           name: random-kills-reports
           path: "**/build/reports/"
 
+  frozen-instances:
+    name: Frozen owner and frozen worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Run them
+        shell: bash
+        run: |
+          ./gradlew :demo:integrationTest --tests '*.FrozenInstanceTest' \
+            -Dorka.test.frozen=true | tee full-suite.log
+      - name: Show the result, and check that both ran
+        if: always()
+        shell: bash
+        run: |
+          grep "^FROZEN INSTANCE: " full-suite.log | tee -a "$GITHUB_STEP_SUMMARY"
+          for role in owner worker; do
+            grep -q "^FROZEN INSTANCE: $role: .* events sent, 0 lost, 0 out of order, .* 1 excluded, 0 cut short" full-suite.log
+          done
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frozen-instances-reports
+          path: "**/build/reports/"
+
   mutation:
     name: Mutation testing (orka-core)
     runs-on: ubuntu-24.04

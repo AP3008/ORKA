@@ -309,7 +309,7 @@ class FrozenInstanceTest {
         worker);
   }
 
-  /** Waits until Kafka has given the partition to one of this many apps. */
+  /** Waits until the group has this many apps and one of them has the partition. */
   private void awaitMembers(int members) {
     awaitWhileAlive(() -> {
       var group = admin.describeConsumerGroups(List.of(name)).describedGroups().get(name).get();
