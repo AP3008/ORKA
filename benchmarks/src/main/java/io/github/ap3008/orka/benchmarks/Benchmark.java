@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runs one benchmark and writes one result file, or runs all of B3 or writes a report. {@code
- * benchmarks/README.md} shows how.
+ * Runs one benchmark and writes one result file, or runs all of B3, B4 or B5, or writes a report.
+ * {@code benchmarks/README.md} shows how.
  */
 public final class Benchmark {
 
@@ -20,26 +20,41 @@ public final class Benchmark {
       Map.of("failureSeconds", "0", "failingCustomers", "0");
 
   private static final String USAGE =
-      "Use: <size> B3, or report [B3] <folder>, or [find-maximum|catch-up|steady|event-costs]"
+      "Use: <size> B3|B4, or <size> B5 [failureDelaySeconds=1], or report [B3|B4|B5] <folder>, or"
+          + " [find-maximum|catch-up|steady|event-costs]"
           + " <size> <setup> [maximum=<file>] [folder=<folder>] [<setting>=<number> ...]";
 
   private Benchmark() {}
 
   /**
    * The arguments are in {@code benchmarks/README.md}, except the {@link Mode}s of B3 and {@code
-   * folder}, with which {@link CostRuns} starts its processes.
+   * folder}, with which {@link Runs} starts its processes.
    */
   public static void main(String[] args) throws Exception {
     if (args.length == 2 && args[0].equals("report")) {
       Report.write(Path.of(args[1]));
       return;
     }
-    if (args.length == 3 && args[0].equals("report") && args[1].equals("B3")) {
-      CostReport.write(Path.of(args[2]));
+    if (args.length == 3 && args[0].equals("report")) {
+      var folder = Path.of(args[2]);
+      switch (args[1]) {
+        case "B3" -> CostReport.write(folder);
+        case "B4" -> RecoveryReport.write(folder);
+        case "B5" -> LimitReport.write(folder);
+        default -> throw new IllegalArgumentException(USAGE);
+      }
       return;
     }
     if (args.length == 2 && args[1].equals("B3")) {
       CostRuns.run(args[0], RESULTS);
+      return;
+    }
+    if (args.length == 2 && args[1].equals("B4")) {
+      RecoveryRuns.run(args[0], RESULTS);
+      return;
+    }
+    if (args.length >= 2 && args.length <= 3 && args[1].equals("B5")) {
+      LimitRuns.run(args[0], args.length == 3 ? args[2] : "failureDelaySeconds=0", RESULTS);
       return;
     }
     var words = new ArrayList<>(List.of(args));
@@ -125,12 +140,7 @@ public final class Benchmark {
     }
     if (setup == Setup.E
         && runs.stream()
-            .anyMatch(r ->
-                r.outcome().holds().lost() > 0
-                    || r.outcome().healthy().counts().outOfOrder()
-                            + r.outcome().failing().counts().outOfOrder()
-                            + r.outcome().warmUp().outOfOrder()
-                        > 0)) {
+            .anyMatch(r -> r.outcome().holds().lost() > 0 || r.outcome().outOfOrder() > 0)) {
       throw new IllegalStateException(
           "Setup E lost events or ran them out of order. Inspect the result file.");
     }

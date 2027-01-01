@@ -9,12 +9,20 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.ToLongFunction;
 import java.util.stream.DoubleStream;
+import java.util.stream.Stream;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.ObjectNode;
 
 final class Report {
   private static final List<Integer> RANKS = List.of(1, 100);
+
+  /** For the lines of {@link Row#markdown}. */
+  static final String TABLE_HEAD =
+      "| Setup | p50 (ms) | p99 (ms) | Maximum (ms) | Dropped | Out of order | Unfinished | Repeats |\n|---|---|---|---|---|---|---|---|\n";
 
   private Report() {}
 
@@ -27,6 +35,7 @@ final class Report {
     }
 
     String number(double value) {
+      if (Double.isInfinite(value)) return "not finished";
       var unit = BigDecimal.ONE.movePointLeft(decimals);
       if (value > 0 && value < unit.doubleValue() / 2) return "＜" + unit.toPlainString();
       return BigDecimal.valueOf(value)
@@ -42,7 +51,7 @@ final class Report {
     }
   }
 
-  private record Row(int rank, Setup setup, List<Outcome> runs) {
+  record Row(int rank, Setup setup, List<Outcome> runs) {
     Range delay(Function<Delays, Long> percentile) {
       if (runs.stream().anyMatch(run -> run.healthy().counts().handled() == 0)) {
         return new Range(Double.NaN, Double.NaN, Double.NaN, 1);
@@ -64,6 +73,24 @@ final class Report {
               }),
           0);
     }
+
+    /** As {@link #delay}, but healthy events that never finished count as the slowest ones. */
+    Range p99OfAll() {
+      return Range.of(runs.stream().mapToDouble(run -> run.healthy().p99MillisOfAll()), 1);
+    }
+
+    String markdown() {
+      return "| %s | %s | %s | %s | %s | %s | %s | %s |\n"
+          .formatted(
+              setup,
+              delay(Delays::p50),
+              delay(Delays::p99),
+              delay(Delays::maximum),
+              rate(Counts::dropped),
+              rate(Counts::outOfOrder),
+              rate(Counts::unfinished),
+              rate(Counts::repeats));
+    }
   }
 
   static void write(Path folder) throws IOException {
@@ -71,27 +98,86 @@ final class Report {
     if (results.isEmpty()) throw new IllegalArgumentException("No comparison files.");
     var first = results.getFirst();
     var rows = rows(results);
-    var title =
-        first.size().equals("trial")
-            ? "trial run on a shared machine, not a headline result"
-            : first.size();
+    var title = label(first);
     var load =
         first.settings().eventsPerSecond()
             + " events/s (50% of A’s maximum of "
             + first.halfOfMaximum().maximumEventsPerSecond()
             + " events/s found in the same job, rounded down).";
-    title +=
-        " — "
-            + (first.settings().failureDelaySeconds() == 0
-                ? "instant failures"
-                : "failures after 1 s");
+    title += " — " + failures(first);
     Files.writeString(folder.resolve("report.md"), markdown(title, load, first, rows));
     Files.writeString(folder.resolve("report.svg"), chart(title + " — " + load, rows));
   }
 
+  static String label(Result result) {
+    return result.size().equals("trial")
+        ? "trial run on a shared machine, not a headline result"
+        : result.size();
+  }
+
+  static String failures(Result result) {
+    return result.settings().failureDelaySeconds() == 0 ? "instant failures" : "failures after 1 s";
+  }
+
+  /** The load of a run of B4 or B5. A smoke run has no search. */
+  static String load(Result result) {
+    var half = result.halfOfMaximum();
+    var load = result.settings().eventsPerSecond() + " events/s";
+    return half == null
+        ? load
+        : load
+            + ", which is 50% of A’s highest sustained load of "
+            + half.maximumEventsPerSecond()
+            + " events/s, found in the same job";
+  }
+
+  /** Whether E kept every event in order. A run that broke this also stopped its job. */
+  static String promises(List<Result> ofE) {
+    long lost = ofE.stream().mapToLong(run -> run.outcome().holds().lost()).sum();
+    long outOfOrder = ofE.stream().mapToLong(run -> run.outcome().outOfOrder()).sum();
+    return lost + outOfOrder == 0
+        ? "- E lost no event and ran none out of order, in any run, including the warm-up.\n"
+        : "- **E lost %d events and ran %d out of order.**\n".formatted(lost, outOfOrder);
+  }
+
+  static void requireOneMachine(List<Result> results) {
+    var first = results.getFirst();
+    for (var result : results) {
+      if ((result.commit().uncommittedChanges() && !first.size().equals("smoke"))
+          || !result.commit().equals(first.commit())
+          || !result.machine().equals(first.machine())
+          || !result.size().equals(first.size())) {
+        throw new IllegalArgumentException("Expected clean runs from one commit, machine, size.");
+      }
+    }
+  }
+
+  /** Refuses runs of B4 or B5 that don't belong together. */
+  static void requireOneJob(List<Result> results) {
+    if (results.isEmpty()) {
+      throw new IllegalArgumentException("No result files.");
+    }
+    requireOneMachine(results);
+    var half = results.getFirst().halfOfMaximum();
+    for (var result : results) {
+      if (result.outcome() == null || !Objects.equals(result.halfOfMaximum(), half)) {
+        throw new IllegalArgumentException("Expected runs of one job with the same load.");
+      }
+    }
+  }
+
+  static <T> List<T> joined(List<T> first, List<T> second) {
+    return Stream.concat(first.stream(), second.stream()).toList();
+  }
+
+  /** Files from before B4 don't say that it didn't apply. */
   static List<Result> read(Path folder) throws IOException {
     return Benchmark.resultFiles(folder).stream()
-        .map(file -> Result.JSON.readValue(file, Result.class))
+        .map(file -> {
+          var json = Result.JSON.readTree(file);
+          ((ObjectNode) json.get("settings")).putIfAbsent("failUntilHeld", IntNode.valueOf(0));
+          return Result.JSON.treeToValue(json, Result.class);
+        })
         .toList();
   }
 
@@ -168,20 +254,9 @@ final class Report {
             .append(", ")
             .append(row.runs().size())
             .append(" runs per setup\n\n")
-            .append(
-                "| Setup | p50 (ms) | p99 (ms) | Maximum (ms) | Dropped | Out of order | Unfinished | Repeats |\n|---|---|---|---|---|---|---|---|\n");
+            .append(TABLE_HEAD);
       }
-      table.append(
-          "| %s | %s | %s | %s | %s | %s | %s | %s |\n"
-              .formatted(
-                  row.setup(),
-                  row.delay(Delays::p50),
-                  row.delay(Delays::p99),
-                  row.delay(Delays::maximum),
-                  row.rate(Counts::dropped),
-                  row.rate(Counts::outOfOrder),
-                  row.rate(Counts::unfinished),
-                  row.rate(Counts::repeats)));
+      table.append(row.markdown());
       if (row.setup() == Setup.E) {
         var samples = row.runs().stream().map(Outcome::holds).toList();
         int limit = samples.getFirst().maxHeldPerPartition();

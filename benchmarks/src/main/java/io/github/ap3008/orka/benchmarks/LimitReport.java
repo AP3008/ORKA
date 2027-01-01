@@ -1,0 +1,195 @@
+package io.github.ap3008.orka.benchmarks;
+
+import io.github.ap3008.orka.benchmarks.Report.Range;
+import io.github.ap3008.orka.benchmarks.Report.Row;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+
+/** The report of B5: from how many failing customers ORKA (E) no longer helps. */
+final class LimitReport {
+
+  private static final String BUSIEST_CUSTOMER_TRIAL =
+      "https://github.com/AP3008/ORKA/actions/runs/52919009341";
+
+  /** One number of failing customers, with the runs of every setup. */
+  private record Point(int customers, Map<Setup, Row> rows) {
+
+    double ofE() {
+      return rows.get(Setup.E).p99OfAll().median();
+    }
+
+    /** The better of the two Spring setups that lose no event and keep the order. */
+    Setup best() {
+      return rows.get(Setup.B_GROWING).p99OfAll().median()
+              < rows.get(Setup.B_FIXED).p99OfAll().median()
+          ? Setup.B_GROWING
+          : Setup.B_FIXED;
+    }
+
+    boolean helped() {
+      return ofE() < rows.get(best()).p99OfAll().median();
+    }
+
+    /** The failing customers' share of all measured events. It is the same in every run. */
+    double failingPercent() {
+      var run = rows.get(Setup.E).runs().getFirst();
+      double failing = run.failing().counts().sent();
+      return 100 * failing / (failing + run.healthy().counts().sent());
+    }
+  }
+
+  private LimitReport() {}
+
+  static void write(Path folder) throws IOException {
+    var results = Report.read(folder);
+    Report.requireOneJob(results);
+    var points = points(results);
+    var first = results.getFirst();
+    var text =
+        new StringBuilder(
+            String.format(
+                Locale.ROOT,
+                """
+                # Where ORKA stops helping (B5) — %s — %s
+
+                **%s The failing customers are those from rank %d by traffic, not any customers: the busiest customer alone already [reaches ORKA’s hold limit](%s), and then ORKA is worse than both of Spring’s blocking retries.**
+
+                “Helps” means: the median p99 delay of the healthy customers is lower with ORKA than with the better of `B-growing` and `B-fixed`, compared before rounding. Those two are the Spring setups that lose no event and run none out of order. `C` drops events and `D` runs them out of order, so they are shown below but don’t count here, however low their delays are. Events that didn’t finish count as the slowest.
+
+                Commit `%s`, %s. Runs per setup and number of failing customers: %d. Median [smallest–largest]. Ranges that overlap don’t establish a difference.
+
+                | Failing customers | Their share of all events | p99 with ORKA (ms) | p99 with the better blocking retry (ms) | ORKA helps |
+                |---|---|---|---|---|
+                """,
+                Report.label(first),
+                Report.failures(first),
+                verdict(first.settings().customers(), points),
+                first.settings().firstFailingCustomer(),
+                BUSIEST_CUSTOMER_TRIAL,
+                first.commit().id(),
+                Report.load(first),
+                points.getFirst().rows().get(Setup.E).runs().size()));
+    for (var point : points) {
+      var best = point.rows().get(point.best()).p99OfAll();
+      text.append(
+          String.format(
+              Locale.ROOT,
+              "| %,d | %s%% | %s | %s (%s) | %s |\n",
+              point.customers(),
+              new Range(0, 0, 0, 1).number(point.failingPercent()),
+              point.rows().get(Setup.E).p99OfAll(),
+              best.number(best.median()),
+              point.best(),
+              point.helped() ? "yes" : "no"));
+    }
+    text.append(
+        """
+
+        **Every newly failing customer costs one failed run on the consumer thread, also with ORKA.** Until that run ends, every customer of the partition waits. With failures after 1 s, 1,000 failing customers on 12 consumer threads add up to about 83 s for each thread.
+        """);
+    for (var point : points) {
+      text.append(
+          String.format(
+              Locale.ROOT,
+              "\n## %,d failing customer%s\n\n%s",
+              point.customers(),
+              point.customers() == 1 ? "" : "s",
+              Report.TABLE_HEAD));
+      point.rows().values().forEach(row -> text.append(row.markdown()));
+      text.append(limit(first.settings().partitions(), point.rows().get(Setup.E).runs()));
+    }
+    text.append(
+        """
+
+        - Delays are those of the healthy customers. Dropped, out of order, unfinished and repeats are per million measured events of both groups. Dropped and unfinished events have no delay in the tables above.
+        - A partition stops when an event needs holding and the partition is at its limit. It goes on once there is room for that event, and the next one can stop it again. ORKA logs every stop, and the runs count those lines, so none is missed.
+        """);
+    Files.writeString(
+        folder.resolve("report.md"),
+        text.append(
+            Report.promises(results.stream().filter(run -> run.setup() == Setup.E).toList())));
+  }
+
+  /** The first number counts, also if ORKA helps again with a larger one. */
+  private static String verdict(int customers, List<Point> points) {
+    var notHelped = points.stream().filter(point -> !point.helped()).findFirst();
+    if (notHelped.isEmpty()) {
+      return String.format(
+          Locale.ROOT,
+          "ORKA helped with every number of failing customers up to %,d of %,d, so the point where it no longer helps wasn’t reached.",
+          points.getLast().customers(),
+          customers);
+    }
+    int from = notHelped.get().customers();
+    var again =
+        points.stream()
+            .filter(point -> point.customers() > from && point.helped())
+            .map(point -> String.format(Locale.ROOT, "%,d", point.customers()))
+            .collect(Collectors.joining(" and "));
+    return String.format(
+        Locale.ROOT,
+        "From %,d failing customer%s of %,d on, ORKA no longer helped%s.",
+        from,
+        from == 1 ? "" : "s",
+        customers,
+        again.isEmpty() ? "" : ", although it did again at " + again);
+  }
+
+  private static String limit(int partitions, List<Outcome> runs) {
+    var stops = runs.stream().map(run -> run.holds().fallbacks()).toList();
+    return String.format(
+        Locale.ROOT,
+        "\nE reached its hold limit of %,d in %d of %d runs. Times a partition stopped there, by run: %s (on %s of %d partitions). Stops for another reason: %d.\n",
+        runs.getFirst().holds().maxHeldPerPartition(),
+        stops.stream().filter(stop -> stop.atLimit() > 0).count(),
+        stops.size(),
+        stops.stream()
+            .map(stop -> String.format(Locale.ROOT, "%,d", stop.atLimit()))
+            .collect(Collectors.joining(", ")),
+        stops.stream().map(stop -> "" + stop.partitionsAtLimit()).collect(Collectors.joining(", ")),
+        partitions,
+        stops.stream().mapToLong(FallbackLog.Summary::others).sum());
+  }
+
+  private static List<Point> points(List<Result> results) {
+    var first = results.getFirst().settings();
+    var runs = new TreeMap<Integer, Map<Setup, List<Outcome>>>();
+    for (var result : results) {
+      int customers = result.settings().failingCustomers();
+      if (!result.settings().equals(first.with(Map.of("failingCustomers", "" + customers)))) {
+        throw new IllegalArgumentException(
+            "Expected runs that differ only in the setup and the number of failing customers.");
+      }
+      if (result.outcome().failing().counts().failedRuns() == 0) {
+        throw new IllegalArgumentException("No failure observed for " + result.setup());
+      }
+      runs.computeIfAbsent(customers, unused -> new EnumMap<>(Setup.class))
+          .merge(result.setup(), List.of(result.outcome()), Report::joined);
+    }
+    int rounds = runs.firstEntry().getValue().values().iterator().next().size();
+    for (var setups : runs.values()) {
+      if (!setups.keySet().equals(LimitRuns.SETUPS)
+          || setups.values().stream().anyMatch(outcomes -> outcomes.size() != rounds)) {
+        throw new IllegalArgumentException(
+            "Every number of failing customers needs the same number of runs of every setup.");
+      }
+    }
+    return runs.entrySet().stream()
+        .map(entry -> {
+          var rows = new EnumMap<Setup, Row>(Setup.class);
+          entry
+              .getValue()
+              .forEach((setup, outcomes) ->
+                  rows.put(setup, new Row(first.firstFailingCustomer(), setup, outcomes)));
+          return new Point(entry.getKey(), rows);
+        })
+        .toList();
+  }
+}

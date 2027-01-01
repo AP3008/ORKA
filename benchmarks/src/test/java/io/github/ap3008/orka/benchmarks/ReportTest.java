@@ -111,6 +111,20 @@ class ReportTest {
     assertTrue(table.contains("1 held, 0 pending in Kafka, 0 lost"));
   }
 
+  /** The reports of earlier trials must still come out of their own files. */
+  @Test
+  void readsFilesFromBeforeB4() throws Exception {
+    for (int rank : List.of(1, 100)) {
+      var file = write(rank, 10);
+      var json = Result.JSON.readTree(file);
+      ((tools.jackson.databind.node.ObjectNode) json.get("settings")).remove("failUntilHeld");
+      Result.JSON.writeValue(file, json);
+    }
+
+    Report.write(folder);
+    assertTrue(Files.exists(folder.resolve("report.md")));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "commit,id,def",
