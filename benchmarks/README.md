@@ -112,8 +112,26 @@ It repeats B1 with 1, 10, 100 and 1,000 failing customers of 10,000, for every s
 - **Which customers fail decides the result.** They are consecutive ranks from rank 100, the same for every setup. With 10,000 customers, they get about 0.1%, 1%, 7% and 25% of all events. Rank 100 is B1's medium case, where ORKA helps with one failing customer, so only the number of failing customers changes from there. **The result doesn't hold for any other customers**: the busiest customer alone gets 10% of all events and already makes ORKA worse than blocking retry (see above).
 - **ORKA “helps”** if the median healthy p99 of `E` is lower than that of the better of `B-growing` and `B-fixed`, compared before rounding. These two lose no event and run none out of order, as `E`. `C` drops events and `D` runs them out of order, so the report shows them but doesn't compare with them. Healthy events that didn't finish count as the slowest ones in this comparison.
 - **From the first number where ORKA doesn't help, it “no longer helps”.** If it helps again with more failing customers, the sentence says so. If too many healthy events didn't finish in any setup to compare them, it says that too.
+- **The median (p50) doesn't decide, but it is shown** next to the p99. Where it points the other way, the sentence says so with both pairs of numbers. As in the rest of the report, two medians count as different only if their ranges don't overlap. Unfinished events count as the slowest in both.
 - **Every newly failing customer costs at least one failed run on the consumer thread**, with ORKA too. With failures after 1 s, 1,000 customers on 12 threads are about 83 s for each thread. At the hold limit, that run is repeated every second until there is room.
 - **How often ORKA reached its hold limit** is how many times a partition stopped there (`holds.fallbacks.atLimit`). A stop ends once there is room for the event that waits, so a full partition can stop many times. ORKA logs one line for each stop, and the runner counts those lines in memory instead of writing them. So it sees short stops, unlike the samples of held events. ORKA names only the first reason of a stop, so one that began for another reason is under `others`, also if it met the limit later. Runs of `E` in B1 and B2 have this number in their raw files too.
+
+### What the trials showed
+
+Healthy delays in seconds, medians of 2 runs on `3ca5b95`, with [instant failures](https://github.com/AP3008/ORKA/actions/runs/53094926150) at 7,750 events/s and [failures after 1 s](https://github.com/AP3008/ORKA/actions/runs/53094928902) at 4,625 events/s. Each was a **trial run on a shared machine, not a headline result**. The better blocking retry was `B-fixed` each time.
+
+| Failure | Failing customers | p99 E | p99 B-fixed | p50 E | p50 B-fixed |
+|---|---:|---:|---:|---:|---:|
+| Instant | 100 | 0.55 | 59.6 | 0.006 | 17.6 |
+| Instant | 1,000 | 68.4 | 59.9 | 0.058 | 18.2 |
+| After 1 s | 100 | 9.5 | 59.5 | 0.006 | 15.6 |
+| After 1 s | 1,000 | 59.1 | 59.6 | 19.5 | 16.1 |
+
+ORKA clearly helped up to 100 failing customers from rank 100. At 1,000, it was no real help with failures after 1 s: the p99 was under 1% better and the median worse. With instant failures, the median was much lower than with blocking retry, but the p99 was higher.
+
+- **Measured:** no partition stopped at the hold limit in any run, so the limit isn't why ORKA stops helping here. With instant failures it was close, though: the samples found up to 9,978 of 10,000 events held in the fullest partition.
+- **Inferred, failures after 1 s:** the consumer threads were busy with first failures. Each run with 1,000 customers had 952 failed runs of 1 s. The 12 consumer threads and ORKA's 4 workers together have time for about 960 in the 60 s that the failure lasts. The samples found at most 198 events held in the fullest partition.
+- **Inferred, instant failures:** storing the holds on the consumer thread was the bottleneck. About 1,900 events/s belonged to failing customers. The raw files don't show where the time went, so they don't prove this.
 
 ## Choosing the load
 

@@ -83,6 +83,10 @@ final class Report {
       return Range.of(runs.stream().mapToDouble(run -> run.healthy().p99MillisOfAll()), 1);
     }
 
+    Range p50OfAll() {
+      return Range.of(runs.stream().mapToDouble(run -> run.healthy().p50MillisOfAll()), 1);
+    }
+
     String markdown() {
       return "| %s | %s | %s | %s | %s | %s | %s | %s |\n"
           .formatted(

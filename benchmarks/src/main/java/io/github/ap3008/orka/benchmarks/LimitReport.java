@@ -38,6 +38,16 @@ final class LimitReport {
       return ofE() < rows.get(best()).p99OfAll().median();
     }
 
+    /**
+     * The p50 and the p99 point in opposite directions, so "helps" is only half of the truth. As
+     * everywhere in the report, ranges of p50 that overlap establish no difference.
+     */
+    boolean mixed() {
+      var orka = rows.get(Setup.E).p50OfAll();
+      var other = rows.get(best()).p50OfAll();
+      return !undecided() && (helped() ? orka.low() > other.high() : orka.high() < other.low());
+    }
+
     /** Too many healthy events didn't finish in any of the three setups. */
     boolean undecided() {
       return Double.isInfinite(ofE()) && Double.isInfinite(rows.get(best()).p99OfAll().median());
@@ -67,32 +77,35 @@ final class LimitReport {
 
                 **%s; this is only true for failing customers from rank %d by traffic on, because the busiest customer alone already [reaches ORKA’s hold limit](%s), and then ORKA is worse than both of Spring’s blocking retries.**
 
-                “Helps” means: the median p99 delay of the healthy customers is lower with ORKA than with the better of `B-growing` and `B-fixed`, compared before rounding. Those two are the Spring setups that lose no event and run none out of order. `C` drops events and `D` runs them out of order, so they are shown below but don’t count here, however low their delays are. Events that didn’t finish count as the slowest.
+                “Helps” means: the median p99 delay of the healthy customers is lower with ORKA than with the better of `B-growing` and `B-fixed`, compared before rounding. The median delay (p50) doesn’t decide, but it is shown, and the sentence above says where it points the other way and the ranges don’t overlap. Those two are the Spring setups that lose no event and run none out of order. `C` drops events and `D` runs them out of order, so they are shown below but don’t count here, however low their delays are. Events that didn’t finish count as the slowest.
 
                 Commit `%s`, %s. Runs per setup and number of failing customers: %d (a trial has 2, because 3 might not fit into one job). Median [smallest–largest]. Ranges that overlap don’t establish a difference.
 
-                | Failing customers | Their share of all events | p99 with ORKA (ms) | p99 with the better blocking retry (ms) | ORKA helps |
-                |---|---|---|---|---|
+                | Failing customers | Their share of all events | p99 with ORKA (ms) | p99 with the better blocking retry (ms) | p50 with ORKA (ms) | p50 with that retry (ms) | ORKA helps |
+                |---|---|---|---|---|---|---|
                 """,
                 Report.label(first),
                 Report.failures(first),
-                verdict(first.settings().customers(), points),
+                verdict(first.settings().customers(), points) + mixed(points),
                 first.settings().firstFailingCustomer(),
                 BUSIEST_CUSTOMER_TRIAL,
                 first.commit().id(),
                 Report.load(first),
                 points.getFirst().rows().get(Setup.E).runs().size()));
     for (var point : points) {
-      var best = point.rows().get(point.best()).p99OfAll();
+      var orka = point.rows().get(Setup.E);
+      var best = point.rows().get(point.best());
       text.append(
           String.format(
               Locale.ROOT,
-              "| %,d | %s%% | %s | %s (%s) | %s |\n",
+              "| %,d | %s%% | %s | %s (%s) | %s | %s | %s |\n",
               point.customers(),
               Range.rounded(point.failingPercent(), 1),
-              point.rows().get(Setup.E).p99OfAll(),
-              best.number(best.median()),
+              orka.p99OfAll(),
+              Range.rounded(best.p99OfAll().median(), 1),
               point.best(),
+              orka.p50OfAll(),
+              Range.rounded(best.p50OfAll().median(), 1),
               point.undecided() ? "can’t be said" : point.helped() ? "yes" : "no"));
     }
     text.append(
@@ -173,6 +186,34 @@ final class LimitReport {
             customers,
             again.isEmpty() ? "" : ", although it did again at " + again)
         + rest;
+  }
+
+  private static String mixed(List<Point> points) {
+    return points.stream()
+        .filter(Point::mixed)
+        .map(point -> {
+          var orka = point.rows().get(Setup.E);
+          var best = point.rows().get(point.best());
+          var p99 = pair(orka.p99OfAll(), best.p99OfAll());
+          var p50 = pair(orka.p50OfAll(), best.p50OfAll());
+          return String.format(
+              Locale.ROOT,
+              "; but at %,d, only the %s is better with ORKA (%s with %s), and the %s is worse (%s)",
+              point.customers(),
+              point.helped() ? "p99" : "median",
+              point.helped() ? p99 : p50,
+              point.best(),
+              point.helped() ? "median" : "p99",
+              point.helped() ? p50 : p99);
+        })
+        .collect(Collectors.joining());
+  }
+
+  private static String pair(Range orka, Range other) {
+    return Range.rounded(orka.median(), 1)
+        + " ms against "
+        + Range.rounded(other.median(), 1)
+        + " ms";
   }
 
   private static String numbers(Stream<Point> points) {

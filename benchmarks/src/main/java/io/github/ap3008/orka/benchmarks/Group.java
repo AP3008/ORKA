@@ -9,14 +9,23 @@ import org.HdrHistogram.Histogram;
 record Group(Counts counts, Delays delayMicros) {
 
   /**
-   * The p99 if events without a successful run count as slower than all others. It is infinite if
-   * they are more than 1%.
+   * The p50 if events without a successful run count as slower than all others. It is infinite if
+   * they are more than half.
    */
+  double p50MillisOfAll() {
+    return millisOfAll(50, delayMicros.p50());
+  }
+
+  /** As {@link #p50MillisOfAll}, and infinite if they are more than 1%. */
   double p99MillisOfAll() {
+    return millisOfAll(99, delayMicros.p99());
+  }
+
+  private double millisOfAll(double percent, Long microsOfFinished) {
     if (counts.handled() == counts.sent()) {
-      return delayMicros.p99() / 1000.0;
+      return microsOfFinished / 1000.0;
     }
-    double percentile = 99.0 * counts.sent() / counts.handled();
+    double percentile = percent * counts.sent() / counts.handled();
     if (percentile > 100) {
       return Double.POSITIVE_INFINITY;
     }
