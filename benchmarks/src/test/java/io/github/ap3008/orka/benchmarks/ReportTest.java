@@ -125,6 +125,30 @@ class ReportTest {
     assertTrue(Files.exists(folder.resolve("report.md")));
   }
 
+  /** A smoke run has no search, and any other run without one is refused. */
+  @ParameterizedTest
+  @CsvSource({"smoke,true", "trial,false"})
+  void onlySmokeNeedsNoMaximum(String size, boolean accepted) throws Exception {
+    for (int rank : List.of(1, 100)) {
+      var file = write(rank, 10);
+      var json = (tools.jackson.databind.node.ObjectNode) Result.JSON.readTree(file);
+      json.put("size", size);
+      json.putNull("halfOfMaximum");
+      json.set(
+          "settings",
+          Result.JSON.valueToTree(
+              Settings.of(size)
+                  .with(Map.of("firstFailingCustomer", "" + rank, "eventsPerSecond", "100"))));
+      Result.JSON.writeValue(file, json);
+    }
+    if (accepted) {
+      Report.write(folder);
+      assertTrue(Files.readString(folder.resolve("report.md")).contains("100 events/s. Median"));
+    } else {
+      assertThrows(IllegalArgumentException.class, () -> Report.write(folder));
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({
     "commit,id,def",

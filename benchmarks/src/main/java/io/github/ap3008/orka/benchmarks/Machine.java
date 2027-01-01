@@ -8,7 +8,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-/** The machine, without anything that names it or its user, because results are public. */
+/**
+ * The machine, without anything that names it or its user, because results are public.
+ *
+ * @param memoryBytes in whole MiB, because it can differ by some KiB after a reboot
+ */
 record Machine(
     String cpu,
     int cores,
@@ -23,7 +27,7 @@ record Machine(
     return new Machine(
         cpu(system.getName()),
         system.getAvailableProcessors(),
-        system.getTotalMemorySize(),
+        system.getTotalMemorySize() >> 20 << 20,
         system.getName() + " " + system.getVersion(),
         system.getArch(),
         Runtime.getRuntime().maxMemory(),

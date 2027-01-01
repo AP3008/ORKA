@@ -62,9 +62,12 @@ final class Runner {
         throws Exception;
   }
 
+  /** A container that fails to start gets two more chances, before anything is measured. */
   static <T> T withContainers(Work<T> work) throws Exception {
     try (var kafka = new KafkaContainer(KAFKA_IMAGE);
         var postgres = withDurableWrites(new PostgreSQLContainer(POSTGRES_IMAGE))) {
+      kafka.withStartupAttempts(3);
+      postgres.withStartupAttempts(3);
       Startables.deepStart(kafka, postgres).join();
       return work.run(
           kafka,

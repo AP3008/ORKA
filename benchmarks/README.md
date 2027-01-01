@@ -24,17 +24,68 @@ One run sends generated traffic to one setup and writes one JSON file with every
 | `trial` | 10,000 | 12 | 1 min | 2 min |
 | `full` | 10,000 | 12 | 2 min | 5 min |
 
-## Comparing delay and order (B1 and B2)
+## Running everything on a rented server
 
-Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
+One script runs B1 to B6 in `full`. It takes about **46 hours**, and up to 141 if every run needed its whole drain limit, which none did in the trials. So rent the server for two days or more.
 
-On a dedicated benchmark machine, from the repository root with a clean checkout and empty `benchmarks/results`, run five rounds with the full timings (failure starts 60 seconds into measurement, with up to 900 seconds to drain after sending). Archive the results outside the checkout before changing the failure delay and running again.
+1. Rent a server with Ubuntu 24.04, 8 dedicated CPUs or more, 16 GB of memory or more and 40 GB of free disk space, for example a Hetzner CCX33. Use it for nothing else.
+2. Choose the commit and copy its full id, for example with `git rev-parse origin/main`. It must be on GitHub.
+3. Connect with `ssh root@<address>` and run these two commands, with the id in both places:
+
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/AP3008/ORKA/<commit>/benchmarks/server.sh
+   bash server.sh <commit>
+   ```
+
+4. After a few minutes of checks and installing, it prints the expected time and then every run as it starts. From then on you can close the connection: the benchmarks go on. If it drops before that, run the command again. **To see the progress again, connect and run `bash server.sh <commit>` again.**
+5. At the end, the same command prints the `scp` command that downloads the archive. Run that one on your own computer.
+6. Check that the archive opens. Then **delete the server**, or you keep paying for it.
+
+`bash server.sh <commit> smoke` does the same with the smallest size, in under an hour. It shows that everything works on the server, and its numbers mean nothing.
+
+**What the script does.** It refuses a machine with fewer than 8 CPUs (2 in `smoke`), too little memory or disk space, or other work running. Other work means a running container, or 10% or more of all CPU time in use over 10 seconds. It installs Git, Docker and OpenJDK 25 from Ubuntu's own packages if they are missing, and clones this repository at the commit into `/opt/orka-benchmarks/<commit>`. It refuses a clone with changed files. It lets Docker open ports only on `127.0.0.1`, because the server is on the internet and the passwords of the test databases are known. A firewall of your provider that allows only SSH is a good second lock. Then it starts a systemd service called `orka-benchmarks`. However that ends, systemd kills all of its processes and removes their containers. It turns off Ubuntu's automatic updates until the next reboot, because they could restart Docker during a run. The runs are those of `./gradlew :benchmarks:run --args='full all'`: A's maximum once, for everything, then B1-B2 (instant failures, then failures after 1 s), B3, B4, B6 and last B5 (both kinds of failure), which is over half of the time.
+
+**If it stops**, for example after a reboot, run the same command again. It continues with the missing runs, and the expected time covers only those. A run that was cut short starts from its beginning, and a finished one is never repeated. To stop it yourself: `systemctl stop orka-benchmarks`. Two runs of B3 that belong together are then not measured back to back, if it stopped between them. `log.txt` shows this: every start has a line with the number of missing runs, and every run has the time it started. After a reboot into another kernel, A's maximum counts as one from another machine, and every run is refused. Boot the earlier kernel, or rename `all-full` and start over. To avoid this, the script asks for a reboot before the first start if Ubuntu waits for one.
+
+**If a run fails**, for example because ORKA lost an event, everything stops. The files of that run are in the folder `failed`, and nothing starts as long as that folder is there. Only a run that failed before it had any result has no such folder, and the next start repeats it. Look at them first: such a result belongs in the report. To repeat the run all the same, rename the folder, for example to `failed-1`, so that it stays in the archive.
+
+**The archive** has the folder `all-full` with one folder for each scenario, the search for A's maximum and `log.txt`. It is also made when a run failed, with everything so far. It has the type of CPU, but not the address or name of the server. To write a report again, unpack the archive into `benchmarks/results` of a clone:
 
 ```sh
-bash benchmarks/compare.sh full 0 A B-growing B-fixed C D E
+./gradlew :benchmarks:run --args='report results/all-full/B1-B2-0'
+./gradlew :benchmarks:run --args='report B3 results/all-full/B3'
 ```
 
-The artifact has the search under `search` and the individual runs, Markdown and SVG under `comparison`. Regenerate both reports from just that directory with `./gradlew :benchmarks:run --args='report results/comparison'` after placing it under `benchmarks/results`.
+`B1-B2-1`, `B4`, `B5-0`, `B5-1` and `B6` work the same way. The last digit is `failureDelaySeconds`.
+
+**The settings** of `full` are in the table above. For the rest, see [choosing the load](#choosing-the-load), [how each setup is set](#how-each-setup-is-set) and the section of each scenario.
+
+These are the defaults of `full`. B1-B2 also runs with rank 100. B3, B4 and B5 change the customers that fail and some of the times, as their sections say, and every result file has the values of its own run. B6 has settings of its own.
+
+| Setting | `full` | Meaning |
+|---|---|---|
+| `customers`, `partitions` | 10,000, 12 | How many customers there are, and the partitions they share |
+| `consumerThreads`, `connectionPool` | 12, 20 | The app's consumer threads, and the most database connections it can have |
+| `eventsPerSecond` | 50% of A's maximum | The load, the same for every setup |
+| `warmUpSeconds`, `measuredSeconds` | 120, 300 | Traffic before the measurement, and during it |
+| `firstFailingCustomer`, `failingCustomers` | 1 and 1 | The rank by traffic of the first customer that fails, and how many fail |
+| `failureStartSeconds`, `failureSeconds` | 60, 60 | When the failure starts after the warm-up, and how long it lasts |
+| `failureDelaySeconds` | 0 or 1 | How long a run takes before it fails |
+| `failUntilHeld` | 0 | In B4, how many held events end the failure |
+| `drainLimitSeconds` | 900 | How long the runner waits for unfinished events after the last one was sent |
+| `seed` | 1 | Decides the traffic, so it is the same in every run |
+
+## Comparing delay and order (B1 and B2)
+
+Start **benchmarks** in GitHub Actions. Choose B1-B2, size `trial`, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
+
+On a dedicated machine, with a clean checkout, `full` runs five rounds (failure starts 60 seconds into measurement, with up to 900 seconds to drain after sending):
+
+```sh
+./gradlew :benchmarks:run --args='full B1-B2 failureDelaySeconds=0 A B-growing B-fixed C D E'
+```
+
+The raw files, `report.md` and `report.svg` go to a new folder, `benchmarks/results/<time>-<size>-B1-B2`, with the search under `search`. To write the report again: `./gradlew :benchmarks:run --args='report results/<folder>'`. `smoke` only checks that everything works.
 
 For each run take p50, p99 and maximum from its healthy histogram and divide each count by all measured events sent (both groups), scaled to one million. For each column show the median of those run values and the smallest and largest. With an even number of runs the median is the mean of the two middle values. This gives each run equal weight. The chart shows median healthy p99 with its range. Round delays to tenths of a millisecond and counts per million to whole numbers after aggregation. A positive value that would round to zero is shown as less than the smallest displayed unit. Keep both ranks together and check the ranges for unfinished events before interpreting delays.
 
