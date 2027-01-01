@@ -12,15 +12,15 @@ final class CostRuns {
   private CostRuns() {}
 
   static Scenario of(String folder, String size) {
-    var runs = new ArrayList<Run>();
+    var runs = new ArrayList<PlannedRun>();
     for (int i = 0; i < Scenario.rounds(size, 2, 6, 10); i++) {
       for (var mode : List.of(Mode.CATCH_UP, Mode.STEADY)) {
         for (var setup : pair(i)) {
-          runs.add(Run.of(mode, size, setup, List.of()));
+          runs.add(PlannedRun.of(mode, size, setup, List.of()));
         }
       }
     }
-    runs.add(Run.of(Mode.EVENT_COSTS, size, Setup.E, List.of()));
+    runs.add(PlannedRun.of(Mode.EVENT_COSTS, size, Setup.E, List.of()));
     return new Scenario(folder, runs, CostReport::write);
   }
 

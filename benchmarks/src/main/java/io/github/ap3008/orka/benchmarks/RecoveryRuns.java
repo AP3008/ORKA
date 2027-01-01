@@ -9,10 +9,10 @@ final class RecoveryRuns {
   private RecoveryRuns() {}
 
   static Scenario of(String folder, String size) {
-    var runs = new ArrayList<Run>();
+    var runs = new ArrayList<PlannedRun>();
     for (int i = 0; i < Scenario.rounds(size, 1, 3, 5); i++) {
       for (var changes : changes(size)) {
-        runs.add(Run.of(Mode.COMPARISON, size, Setup.E, changes));
+        runs.add(PlannedRun.of(Mode.COMPARISON, size, Setup.E, changes));
       }
     }
     return new Scenario(folder, runs, RecoveryReport::write);

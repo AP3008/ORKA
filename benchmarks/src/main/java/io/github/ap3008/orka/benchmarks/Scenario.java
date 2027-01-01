@@ -9,7 +9,7 @@ import java.util.List;
  *
  * @param folder where its files go, or empty if it is the only one
  */
-record Scenario(String folder, List<Run> runs, ReportWriter report) {
+record Scenario(String folder, List<PlannedRun> runs, ReportWriter report) {
 
   /** Writes a report next to the raw files that it reads. */
   interface ReportWriter {
@@ -19,7 +19,7 @@ record Scenario(String folder, List<Run> runs, ReportWriter report) {
   /** The load of every other scenario comes from this one. */
   static Scenario search(String size) {
     return new Scenario(
-        "search", List.of(Run.of(Mode.FIND_MAXIMUM, size, Setup.A, List.of())), files -> {});
+        "search", List.of(PlannedRun.of(Mode.FIND_MAXIMUM, size, Setup.A, List.of())), files -> {});
   }
 
   /** B1 to B6. B5 is last, because it takes longer than all others together. */
@@ -29,7 +29,7 @@ record Scenario(String folder, List<Run> runs, ReportWriter report) {
         ComparisonRuns.of("B1-B2-1", size, 1, List.of(Setup.values())),
         CostRuns.of("B3", size),
         RecoveryRuns.of("B4", size),
-        new Scenario("B6", List.of(Run.kills(size)), KillReport::write),
+        new Scenario("B6", List.of(PlannedRun.kills(size)), KillReport::write),
         LimitRuns.of("B5-0", size, 0),
         LimitRuns.of("B5-1", size, 1));
   }

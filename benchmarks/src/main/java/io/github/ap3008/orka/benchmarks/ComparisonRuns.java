@@ -16,7 +16,7 @@ final class ComparisonRuns {
     if (setups.isEmpty() || Set.copyOf(setups).size() != setups.size()) {
       throw new IllegalArgumentException("Name every setup once.");
     }
-    var runs = new ArrayList<Run>();
+    var runs = new ArrayList<PlannedRun>();
     for (int i = 0; i < Scenario.rounds(size, 1, 3, 5); i++) {
       for (int rank : Report.RANKS) {
         for (var setup : setups) {
@@ -28,7 +28,7 @@ final class ComparisonRuns {
           if (size.equals("smoke")) {
             changes.add("eventsPerSecond=" + SMOKE_EVENTS_PER_SECOND);
           }
-          runs.add(Run.of(Mode.COMPARISON, size, setup, changes));
+          runs.add(PlannedRun.of(Mode.COMPARISON, size, setup, changes));
         }
       }
     }

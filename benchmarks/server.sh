@@ -40,6 +40,9 @@ check_machine() {
     fail "Refused: the benchmarks need a machine with 16 GB of memory or more."
   (($(df --output=avail -BG /var/lib | tail -n 1 | tr -dc 0-9) >= disk)) ||
     fail "Refused: $1 needs $disk GB of free disk space."
+  if [[ "$1" == full && ! -d "$results" && -e /run/reboot-required ]]; then
+    fail "Refused: Ubuntu waits for a reboot. Reboot now, because a new kernel in the middle would end the set."
+  fi
   if command -v docker >/dev/null && [[ -n "$(docker ps -q)" ]]; then
     fail "Refused: other containers are running. See docker ps."
   fi
@@ -50,6 +53,17 @@ check_machine() {
   percent=$((100 * (busy_later - busy) / (total_later - total)))
   ((percent < 10)) ||
     fail "Refused: other work uses $percent% of the CPUs. A new server may still be updating itself. Try again in some minutes."
+}
+
+keep_ports_private() {
+  local config=/etc/docker/daemon.json
+  if [[ ! -e "$config" ]]; then
+    mkdir -p /etc/docker
+    echo '{"ip": "127.0.0.1"}' >"$config"
+    systemctl restart docker
+  fi
+  grep -Eq '"ip": *"127\.0\.0\.1"' "$config" ||
+    fail "Refused: add \"ip\": \"127.0.0.1\" to $config and restart Docker, or Kafka and PostgreSQL are open to the internet."
 }
 
 get_code() {
@@ -64,13 +78,12 @@ get_code() {
   fi
 }
 
-# A service keeps running without the SSH connection. However it ends, systemd kills all its
-# processes with SIGKILL and then removes the containers.
 start() {
   systemctl stop apt-daily.timer apt-daily-upgrade.timer
   systemctl reset-failed "$unit" 2>/dev/null || true
   rm -f "${archive:?}"
   mkdir -p "$results"
+  touch "$log"
   ln -sfn "$log" "$latest"
   systemd-run --quiet --unit="$unit" \
     --property=KillSignal=SIGKILL \
@@ -153,6 +166,7 @@ fi
 if [[ "$(state)" == inactive || "$(state)" == failed ]]; then
   check_machine "$size"
   install_missing
+  keep_ports_private
   get_code
   docker info >/dev/null || fail "Docker doesn't run."
   start

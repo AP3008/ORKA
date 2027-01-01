@@ -15,12 +15,12 @@ final class LimitRuns {
   /** Two rounds of {@code trial} fit into one job, and three might not. */
   static Scenario of(String folder, String size, int failureDelaySeconds) {
     var smoke = size.equals("smoke");
-    var runs = new ArrayList<Run>();
+    var runs = new ArrayList<PlannedRun>();
     for (int i = 0; i < Scenario.rounds(size, 1, 2, 5); i++) {
       for (int customers : smoke ? List.of(1, 10) : List.of(1, 10, 100, 1_000)) {
         for (var setup : SETUPS) {
           runs.add(
-              Run.of(
+              PlannedRun.of(
                   Mode.COMPARISON,
                   size,
                   setup,

@@ -14,7 +14,7 @@ import java.util.stream.Collectors;
  * @param expected what it took in the trials on GitHub, with the traffic of its own size
  * @param drainLimit how much longer it can take if its events don't finish
  */
-record Run(
+record PlannedRun(
     List<String> arguments,
     Setup setup,
     boolean underLoad,
@@ -27,7 +27,7 @@ record Run(
   /**
    * @param changes settings as on the command line, for example {@code failingCustomers=10}
    */
-  static Run of(Mode mode, String size, Setup setup, List<String> changes) {
+  static PlannedRun of(Mode mode, String size, Setup setup, List<String> changes) {
     var arguments = new ArrayList<String>();
     if (mode != Mode.COMPARISON) {
       arguments.add(mode.word);
@@ -48,7 +48,7 @@ record Run(
               settings.warmUpSeconds() + settings.measuredSeconds() + OVERHEAD_SECONDS;
         };
     var drains = mode != Mode.FIND_MAXIMUM && mode != Mode.EVENT_COSTS;
-    return new Run(
+    return new PlannedRun(
         List.copyOf(arguments),
         setup,
         drains,
@@ -57,8 +57,8 @@ record Run(
   }
 
   /** B6 is one unit, because its report needs both setups from one commit and machine. */
-  static Run kills(String size) {
-    return new Run(
+  static PlannedRun kills(String size) {
+    return new PlannedRun(
         List.of(size, "B6"),
         null,
         false,

@@ -37,17 +37,17 @@ One script runs B1 to B6 in `full`. It takes about **46 hours**, and up to 141 i
    bash server.sh <commit>
    ```
 
-4. It prints the expected time and then every run as it starts. You can close the connection: the benchmarks go on. **To see the progress again, connect and run `bash server.sh <commit>` again.**
+4. After a few minutes of checks and installing, it prints the expected time and then every run as it starts. From then on you can close the connection: the benchmarks go on. If it drops before that, run the command again. **To see the progress again, connect and run `bash server.sh <commit>` again.**
 5. At the end, the same command prints the `scp` command that downloads the archive. Run that one on your own computer.
 6. Check that the archive opens. Then **delete the server**, or you keep paying for it.
 
 `bash server.sh <commit> smoke` does the same with the smallest size, in under an hour. It shows that everything works on the server, and its numbers mean nothing.
 
-**What the script does.** It refuses a machine with fewer than 8 CPUs (2 in `smoke`), too little memory or disk space, or other work running. Other work means a running container, or 10% or more of all CPU time in use over 10 seconds. It installs Git, Docker and OpenJDK 25 from Ubuntu's own packages if they are missing, and clones this repository at the commit into `/opt/orka-benchmarks/<commit>`. It refuses a clone with changed files. Then it starts a systemd service called `orka-benchmarks`, and turns off Ubuntu's automatic updates until the next reboot, because they could restart Docker during a run. The runs are those of `./gradlew :benchmarks:run --args='full all'`: A's maximum once, for everything, then B1-B2 (instant failures, then failures after 1 s), B3, B4, B6 and last B5 (both kinds of failure), which is over half of the time.
+**What the script does.** It refuses a machine with fewer than 8 CPUs (2 in `smoke`), too little memory or disk space, or other work running. Other work means a running container, or 10% or more of all CPU time in use over 10 seconds. It installs Git, Docker and OpenJDK 25 from Ubuntu's own packages if they are missing, and clones this repository at the commit into `/opt/orka-benchmarks/<commit>`. It refuses a clone with changed files. It lets Docker open ports only on `127.0.0.1`, because the server is on the internet and the passwords of the test databases are known. A firewall of your provider that allows only SSH is a good second lock. Then it starts a systemd service called `orka-benchmarks`. However that ends, systemd kills all of its processes and removes their containers. It turns off Ubuntu's automatic updates until the next reboot, because they could restart Docker during a run. The runs are those of `./gradlew :benchmarks:run --args='full all'`: A's maximum once, for everything, then B1-B2 (instant failures, then failures after 1 s), B3, B4, B6 and last B5 (both kinds of failure), which is over half of the time.
 
-**If it stops**, for example after a reboot, run the same command again. It continues with the missing runs, and the expected time covers only those. A run that was cut short starts from its beginning, and a finished one is never repeated. To stop it yourself: `systemctl stop orka-benchmarks`. Two runs of B3 that belong together are then not measured back to back, if it stopped between them. `log.txt` shows this: every start has a line with the number of missing runs, and every run has the time it started. After a reboot into another kernel, A's maximum counts as one from another machine and is refused.
+**If it stops**, for example after a reboot, run the same command again. It continues with the missing runs, and the expected time covers only those. A run that was cut short starts from its beginning, and a finished one is never repeated. To stop it yourself: `systemctl stop orka-benchmarks`. Two runs of B3 that belong together are then not measured back to back, if it stopped between them. `log.txt` shows this: every start has a line with the number of missing runs, and every run has the time it started. After a reboot into another kernel, A's maximum counts as one from another machine, and every run is refused. Boot the earlier kernel, or rename `all-full` and start over. To avoid this, the script asks for a reboot before the first start if Ubuntu waits for one.
 
-**If a run fails**, for example because ORKA lost an event, everything stops. The files of that run are in the folder `failed`, and nothing starts as long as that folder is there. Look at them first: such a result belongs in the report. To repeat the run all the same, rename the folder, for example to `failed-1`, so that it stays in the archive.
+**If a run fails**, for example because ORKA lost an event, everything stops. The files of that run are in the folder `failed`, and nothing starts as long as that folder is there. Only a run that failed before it had any result has no such folder, and the next start repeats it. Look at them first: such a result belongs in the report. To repeat the run all the same, rename the folder, for example to `failed-1`, so that it stays in the archive.
 
 **The archive** has the folder `all-full` with one folder for each scenario, the search for A's maximum and `log.txt`. It is also made when a run failed, with everything so far. It has the type of CPU, but not the address or name of the server. To write a report again, unpack the archive into `benchmarks/results` of a clone:
 
@@ -59,6 +59,8 @@ One script runs B1 to B6 in `full`. It takes about **46 hours**, and up to 141 i
 `B1-B2-1`, `B4`, `B5-0`, `B5-1` and `B6` work the same way. The last digit is `failureDelaySeconds`.
 
 **The settings** of `full` are in the table above. For the rest, see [choosing the load](#choosing-the-load), [how each setup is set](#how-each-setup-is-set) and the section of each scenario.
+
+These are the defaults of `full`. B1-B2 also runs with rank 100. B3, B4 and B5 change the customers that fail and some of the times, as their sections say, and every result file has the values of its own run. B6 has settings of its own.
 
 | Setting | `full` | Meaning |
 |---|---|---|
@@ -75,7 +77,7 @@ One script runs B1 to B6 in `full`. It takes about **46 hours**, and up to 141 i
 
 ## Comparing delay and order (B1 and B2)
 
-Start **benchmarks** in GitHub Actions. Choose B1-B2, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
+Start **benchmarks** in GitHub Actions. Choose B1-B2, size `trial`, the space-separated setups and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. The job finds A's maximum once. Each of three rounds runs all selected setups in sequence with rank 1, then all with rank 100. Rank 100 is close to the median **event** by customer rank under the Zipf distribution. The middle customer by rank would get very few events. A measures the same groups without failing. The other setups fail for 60 seconds starting 30 seconds into measurement, leaving 30 seconds for recovery and up to 600 seconds to drain for every setup.
 
 On a dedicated machine, with a clean checkout, `full` runs five rounds (failure starts 60 seconds into measurement, with up to 900 seconds to drain after sending):
 

@@ -87,6 +87,21 @@ class RunsTest {
     assertTrue(Files.exists(folder.resolve("failed-1/B3-002-E.json")));
   }
 
+  /** Nobody can tell whether it was about to fail. */
+  @Test
+  void aRunThatWasKilledAfterItsResultIsNotRepeatedSilentlyEither() throws Exception {
+    Runs.Starter killedAtTheEnd =
+        arguments -> {
+          succeed(arguments);
+          throw new Killed();
+        };
+    assertThrows(Killed.class, () -> runs(killedAtTheEnd).run(scenarios()));
+    started.clear();
+    assertThrows(IllegalStateException.class, () -> runs(this::succeed).run(scenarios()));
+    assertEquals(List.of(), started);
+    assertEquals(Set.of("failed/search-001-A.json"), results());
+  }
+
   @Test
   void aRunThatFailedWithoutAResultStartsAgain() throws Exception {
     assertThrows(IllegalStateException.class, () -> runs(arguments -> 1).run(scenarios()));
@@ -128,8 +143,8 @@ class RunsTest {
 
   @Test
   void theEstimateCoversOnlyWhatIsMissing() {
-    var steady = Run.of(Mode.STEADY, "full", Setup.A, List.of());
-    var recovery = Run.of(Mode.COMPARISON, "full", Setup.E, List.of("measuredSeconds=480"));
+    var steady = PlannedRun.of(Mode.STEADY, "full", Setup.A, List.of());
+    var recovery = PlannedRun.of(Mode.COMPARISON, "full", Setup.E, List.of("measuredSeconds=480"));
     assertEquals(
         "2 runs are missing. Expected time: 0 h 17 min, and 0 h 47 min if every run needs its whole"
             + " drain limit.",
@@ -147,7 +162,7 @@ class RunsTest {
     var hours =
         all.stream()
             .flatMap(it -> it.runs().stream())
-            .map(Run::expected)
+            .map(PlannedRun::expected)
             .reduce(Duration.ZERO, Duration::plus)
             .toHours();
     assertEquals(45, hours);
@@ -175,11 +190,11 @@ class RunsTest {
         new Scenario(
             "B3",
             List.of(
-                Run.of(Mode.CATCH_UP, "full", Setup.A, List.of()),
-                Run.of(Mode.CATCH_UP, "full", Setup.E, List.of()),
-                Run.of(Mode.STEADY, "full", Setup.A, List.of())),
+                PlannedRun.of(Mode.CATCH_UP, "full", Setup.A, List.of()),
+                PlannedRun.of(Mode.CATCH_UP, "full", Setup.E, List.of()),
+                PlannedRun.of(Mode.STEADY, "full", Setup.A, List.of())),
             files -> reports.add("B3")),
-        new Scenario("B6", List.of(Run.kills("full")), files -> reports.add("B6")));
+        new Scenario("B6", List.of(PlannedRun.kills("full")), files -> reports.add("B6")));
   }
 
   private Runs runs(Runs.Starter starter) {

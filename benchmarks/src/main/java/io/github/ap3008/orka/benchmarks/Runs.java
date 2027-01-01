@@ -78,7 +78,7 @@ final class Runs {
           "An earlier run failed and isn't repeated by itself. Look at benchmarks/%s. To repeat it, rename that folder first."
               .formatted(failed));
     }
-    var missing = new LinkedHashMap<Path, Run>();
+    var missing = new LinkedHashMap<Path, PlannedRun>();
     var total = 0;
     for (var scenario : scenarios) {
       for (int i = 0; i < scenario.runs().size(); i++) {
@@ -100,7 +100,7 @@ final class Runs {
                       scenario.output(i),
                       missing.size(),
                       total,
-                      hours(sum(missing.values(), Run::expected)),
+                      hours(sum(missing.values(), PlannedRun::expected)),
                       String.join(" ", run.arguments())));
           start(run, scenario.output(i));
           missing.remove(scenario.output(i));
@@ -120,8 +120,12 @@ final class Runs {
     }
   }
 
-  private void start(Run run, Path output) throws Exception {
+  private void start(PlannedRun run, Path output) throws Exception {
     var unfinished = folder.resolve("unfinished");
+    var leftOver = onlyEntry(unfinished);
+    if (leftOver != null && Files.isRegularFile(leftOver) && isDone(leftOver)) {
+      throw keepFailed(leftOver, output);
+    }
     FileSystemUtils.deleteRecursively(unfinished);
     var arguments = new ArrayList<>(run.arguments());
     var maximum = folder.resolve("search").resolve("001-A.json");
@@ -136,12 +140,20 @@ final class Runs {
         throw new IllegalStateException(
             output + " failed without a result. The next start runs it again.");
       }
-      var failed = folder.resolve("failed").resolve(output.toString().replace('/', '-'));
-      move(written, failed);
-      throw new IllegalStateException(
-          output + " failed. Its files are in benchmarks/" + failed + ".");
+      throw keepFailed(written, output);
     }
     move(Objects.requireNonNull(written), folder.resolve(output));
+  }
+
+  /**
+   * Also for a run that was killed after it had written its result: nothing shows whether it was
+   * about to fail, so it isn't repeated either.
+   */
+  private IllegalStateException keepFailed(Path written, Path output) throws IOException {
+    var failed = folder.resolve("failed").resolve(output.toString().replace('/', '-'));
+    move(written, failed);
+    return new IllegalStateException(
+        output + " failed, or was killed at its very end. Its files are in benchmarks/" + failed);
   }
 
   private static Path onlyEntry(Path folder) throws IOException {
@@ -174,14 +186,17 @@ final class Runs {
   }
 
   /** From the same runs that are worked through, so that it can't say anything else. */
-  static String estimate(Collection<Run> missing) {
-    var expected = sum(missing, Run::expected);
+  static String estimate(Collection<PlannedRun> missing) {
+    var expected = sum(missing, PlannedRun::expected);
     return "%d runs are missing. Expected time: %s, and %s if every run needs its whole drain limit."
         .formatted(
-            missing.size(), hours(expected), hours(expected.plus(sum(missing, Run::drainLimit))));
+            missing.size(),
+            hours(expected),
+            hours(expected.plus(sum(missing, PlannedRun::drainLimit))));
   }
 
-  private static Duration sum(Collection<Run> runs, Function<Run, Duration> duration) {
+  private static Duration sum(
+      Collection<PlannedRun> runs, Function<PlannedRun, Duration> duration) {
     return runs.stream().map(duration).reduce(Duration.ZERO, Duration::plus);
   }
 
