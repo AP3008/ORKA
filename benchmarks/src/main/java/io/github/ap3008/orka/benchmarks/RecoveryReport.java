@@ -90,7 +90,7 @@ final class RecoveryReport {
             - **Recovery** runs from the moment the handler works again until the last hold is lifted in the database, while the traffic of all customers goes on.%s It includes the wait for the next attempt: ORKA waits up to 60 s, ±20%%, between two attempts, and the longer the failure lasted, the longer that is. The wait is shown for the customer that had to wait longest.
             - The customers failed at once, until the aim was reached. “Held at the start” is what was really held then. “Joined later” are events of the same customers that arrived during the recovery and were held behind the older ones. They had to be cleared too.
             - **`maxHeldPerPartition` is %,d here instead of 10,000**, in B4 only. With the default, the partition would stop, and this would measure the fallback instead of the recovery.
-            - One customer’s events can’t run in parallel, so one customer is the worst case. Both shapes get about the same share of the traffic, so both failures last about as long.
+            - One customer’s events can’t run in parallel. Those of many customers can, on ORKA’s 4 workers, but then the recovery also waits for the last of their next attempts. Both shapes get about the same share of the traffic, so both failures last about as long.
             """,
             precision
                 .map(millis -> " These times are at most " + millis + " ms too long.")
