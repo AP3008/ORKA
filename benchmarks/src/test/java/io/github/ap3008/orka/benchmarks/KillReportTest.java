@@ -46,7 +46,7 @@ class KillReportTest {
   void saysHowOftenTheNextKillCameFirst() throws Exception {
     writeBoth();
 
-    assertContains(report(), "after 1 of E’s kills and 1 of D’s");
+    assertContains(report(), "After 1 of E’s kills and 1 of D’s, the next kill came");
   }
 
   /** ORKA promises at least once, and a reader must never find more than that. */
