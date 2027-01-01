@@ -4,6 +4,8 @@ ORKA is a Java library, packaged as a Spring Boot starter. It stops one customer
 
 **Nothing is released yet.** The project is being built, and there is no usable version.
 
+The [user guide](docs/guide.md) explains how to set ORKA up, what your code must cope with, and how to run it.
+
 ## Build
 
 You need a JDK 25, and Docker running for the tests that use Kafka or PostgreSQL. The library itself will run on Java 21 and newer.

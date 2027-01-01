@@ -11,6 +11,7 @@ dependencies {
     testImplementation(testFixtures(project(":orka-core")))
     testImplementation(libs.archunit)
     testImplementation(libs.kotlin.stdlib)
+    testImplementation(libs.micrometer.core)
     testImplementation(libs.reactor.core)
     testImplementation(libs.spring.boot.starter.flyway)
     testImplementation(libs.spring.boot.starter.jdbc)
@@ -21,13 +22,16 @@ dependencies {
 
     "integrationTestImplementation"(testFixtures(project(":orka-core")))
     "integrationTestImplementation"(libs.kafka.clients)
-    "integrationTestImplementation"(libs.micrometer.core)
     "integrationTestImplementation"(libs.spring.boot.starter.jackson)
     "integrationTestImplementation"(libs.testcontainers.kafka)
 }
 
 tasks.compileJava {
     options.isIncremental = false
+}
+
+tasks.test {
+    inputs.file(rootProject.file("docs/guide.md"))
 }
 
 tasks.named<Test>("integrationTest") {

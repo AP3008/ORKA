@@ -23,7 +23,7 @@ Teams move a consumer group's progress backwards on purpose to run old events ag
 ## Consequences
 
 - Every held event costs one extra progress save in Kafka, and so does the end of a replay. Healthy events cost nothing.
-- Deleting and recreating a topic while events are held is not supported. Drain the holds first.
+- Deleting and recreating a topic while events are held is not supported. Drain the holds first. Then delete the rows of handled and skipped events too, or the new topic's event at the position of a skipped one never runs. The user guide has the SQL.
 - The start and end lines are about ORKA's part of a replay. It normally ends at the highest stored event, which can be before the position the group had reached. If no event is stored past the new progress, everything runs again without ORKA's help, and it logs nothing.
 - If progress is moved back again before a replay is over, that counts as the same replay, with no second start line. A line can be missing if the instance dies, or the store's answer is lost, right after the mark was changed.
 - Moving progress back to exactly the highest stored event looks like a crash. If that event was handled, it is skipped, and the later ones run again.
