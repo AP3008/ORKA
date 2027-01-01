@@ -5,10 +5,10 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [B1-B2, B3, B4, B5]
+        options: [B1-B2, B3, B4, B5, B6]
         required: true
       size:
-        description: B3, B4 and B5 only
+        description: B3 to B6 only
         type: choice
         options: [trial, smoke]
         required: true
@@ -56,7 +56,7 @@ jobs:
               bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
               sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
               ;;
-            B3|B4)
+            B3|B4|B6)
               ./gradlew -q :benchmarks:run --args="$SIZE $SCENARIO"
               cat benchmarks/results/*-"$SCENARIO"/report.md >> "$GITHUB_STEP_SUMMARY"
               ;;

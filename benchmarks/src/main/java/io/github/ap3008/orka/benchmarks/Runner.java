@@ -57,12 +57,12 @@ final class Runner {
 
   private Runner() {}
 
-  private interface Work {
-    Run run(KafkaContainer kafka, PostgreSQLContainer postgres, Map<String, String> connections)
+  interface Work<T> {
+    T run(KafkaContainer kafka, PostgreSQLContainer postgres, Map<String, String> connections)
         throws Exception;
   }
 
-  private static Run withContainers(Work work) throws Exception {
+  static <T> T withContainers(Work<T> work) throws Exception {
     try (var kafka = new KafkaContainer(KAFKA_IMAGE);
         var postgres = withDurableWrites(new PostgreSQLContainer(POSTGRES_IMAGE))) {
       Startables.deepStart(kafka, postgres).join();
@@ -82,7 +82,7 @@ final class Runner {
     return withContainers((kafka, postgres, connections) -> {
       var costs = EventCost.run(connections, settings, rounds);
       return new Run(
-          Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
+          versions(postgres),
           costs.application(),
           postgresSettings(postgres),
           null,
@@ -105,7 +105,7 @@ final class Runner {
       try (var app = start(DemoApplication.class, measurement, connections, arguments)) {
         var outcome = measure(app, setup, measurement, settings, samples, mode);
         return new Run(
-            Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version")),
+            versions(postgres),
             settingsOf(app, setup, connections.keySet()),
             postgresSettings(postgres),
             outcome,
@@ -397,8 +397,11 @@ final class Runner {
     return settings;
   }
 
-  private static Map<String, String> postgresSettings(PostgreSQLContainer postgres)
-      throws SQLException {
+  static Versions versions(PostgreSQLContainer postgres) throws SQLException {
+    return Versions.current(KAFKA_IMAGE, postgresSetting(postgres, "server_version"));
+  }
+
+  static Map<String, String> postgresSettings(PostgreSQLContainer postgres) throws SQLException {
     var settings = new TreeMap<String, String>();
     for (var name :
         new String[] {
