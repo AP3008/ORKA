@@ -13,10 +13,32 @@ import org.springframework.context.ConfigurableApplicationContext;
 
 /** G1 for setup E. Each fresh topic starts at offset zero and has only nontransactional sends. */
 final class HoldSamples {
-  record Summary(int maxHeldPerPartition, int peakHeld, long held, long pending, long lost) {}
+  /**
+   * @param fallbacks null if they weren't counted
+   * @param recovery null unless one was measured
+   */
+  record Summary(
+      int maxHeldPerPartition,
+      int peakHeld,
+      long held,
+      long pending,
+      long lost,
+      FallbackLog.Summary fallbacks,
+      Recovery.Summary recovery) {}
 
   private final Map<Integer, BitSet> handled = new HashMap<>();
   private int peak;
+  private long retried;
+  private FallbackLog fallbacks;
+  private Recovery recovery;
+
+  synchronized void watch(FallbackLog log) {
+    fallbacks = log;
+  }
+
+  synchronized void watch(Recovery watched) {
+    recovery = watched;
+  }
 
   static int limit(ConfigurableApplicationContext app) {
     for (var method : app.getBean("orkaListener").getClass().getDeclaredMethods()) {
@@ -57,7 +79,9 @@ final class HoldSamples {
     peak = Math.max(peak, count);
   }
 
+  /** Call it on the thread that handled the event. Only ORKA's workers handle held events. */
   synchronized void handled(int partition, long offset) {
+    if (Thread.currentThread().getName().matches("orka-.*-worker-.*")) retried++;
     handled.computeIfAbsent(partition, unused -> new BitSet()).set(Math.toIntExact(offset));
   }
 
@@ -84,6 +108,13 @@ final class HoldSamples {
     }
     if (held + pending > unfinished)
       throw new IllegalStateException("More outstanding offsets than unfinished events.");
-    return new Summary(limit, peak, held, pending, unfinished - held - pending);
+    return new Summary(
+        limit,
+        peak,
+        held,
+        pending,
+        unfinished - held - pending,
+        fallbacks == null ? null : fallbacks.summary(),
+        recovery == null ? null : recovery.summary(retried + held));
   }
 }

@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -91,6 +92,9 @@ final class Runner {
 
   /** In {@link Mode#CATCH_UP}, the listeners start only once Kafka has every event. */
   static Run run(Setup setup, Settings settings, Mode mode) throws Exception {
+    if (settings.failUntilHeld() > 0 && setup != Setup.E) {
+      throw new IllegalArgumentException("Only E holds events, so failUntilHeld needs it.");
+    }
     return withContainers((kafka, postgres, connections) -> {
       var samples = setup == Setup.E || mode.comparesCost() ? new HoldSamples() : null;
       var measurement = new Measurement(Set.copyOf(settings.namesOfFailingCustomers()), samples);
@@ -130,6 +134,9 @@ final class Runner {
     application.put("spring.datasource.hikari.maximum-pool-size", "" + settings.connectionPool());
     if (setup == Setup.B_GROWING) {
       application.put("demo.blocking-retry.multiplier", "2");
+    }
+    if (settings.failUntilHeld() > 0) {
+      application.put("demo.orka.max-held-per-partition", "50000");
     }
     if (setup == Setup.D) {
       application.put(
@@ -185,6 +192,11 @@ final class Runner {
       throw new IllegalStateException("The listeners didn't get their partitions.");
     }
 
+    if (samples != null && !mode.comparesCost()) {
+      samples.watch(FallbackLog.listen());
+    }
+    Recovery recovery = null;
+    ScheduledFuture<?> looking = null;
     var meter = new Usage.Meter();
     try (var timer = Executors.newSingleThreadScheduledExecutor();
         var admin = Admin.create(app.getBean(KafkaAdmin.class).getConfigurationProperties())) {
@@ -210,13 +222,29 @@ final class Runner {
         var measuredFrom = start.plus(settings.warmUp());
         var failureStart = measuredFrom.plusSeconds(settings.failureStartSeconds());
         measurement.measureFrom(measuredFrom);
+        var failures = app.getBean(Failures.class);
+        var failureEnd =
+            settings.failUntilHeld() > 0
+                ? Instant.MAX
+                : failureStart.plusSeconds(settings.failureSeconds());
         for (var customer : settings.namesOfFailingCustomers()) {
-          app.getBean(Failures.class)
-              .add(
-                  customer,
+          failures.add(
+              customer,
+              failureStart,
+              failureEnd,
+              Duration.ofSeconds(settings.failureDelaySeconds()));
+        }
+        if (settings.failUntilHeld() > 0) {
+          recovery =
+              new Recovery(
+                  settings.failUntilHeld(),
                   failureStart,
-                  failureStart.plusSeconds(settings.failureSeconds()),
-                  Duration.ofSeconds(settings.failureDelaySeconds()));
+                  start.plus(settings.traffic().duration()),
+                  InstantSource.system(),
+                  Recovery.in(app.getBean(DataSource.class)),
+                  () -> settings.namesOfFailingCustomers().forEach(failures::end));
+          samples.watch(recovery);
+          looking = timer.scheduleWithFixedDelay(recovery::look, 0, 20, TimeUnit.MILLISECONDS);
         }
         Schedule.send(
             settings.traffic(),
@@ -226,6 +254,10 @@ final class Runner {
             measurement,
             app.getBean(TrafficGenerator.class)::send);
       }
+      if (recovery != null && !recovery.started()) {
+        throw new IllegalStateException("The traffic ended before enough events were held.");
+      }
+      var recovering = recovery;
 
       var drainLimit = Duration.ofSeconds(settings.drainLimitSeconds());
       var group = app.getEnvironment().getRequiredProperty("spring.kafka.consumer.group-id");
@@ -233,7 +265,7 @@ final class Runner {
           await(
               drainLimit,
               () ->
-                  measurement.unfinished() == 0
+                  (measurement.unfinished() == 0 && (recovering == null || recovering.cleared()))
                       || (!catchUp
                           && setup.waitsInPartition
                           && progress(admin, group) == measurement.sent()));
@@ -244,6 +276,8 @@ final class Runner {
         throw new IllegalStateException("Hold sampling timed out.");
       if (sampling != null && sampling.state() == Future.State.FAILED)
         throw new IllegalStateException("Hold sampling failed.", sampling.exceptionNow());
+      if (looking != null && looking.state() == Future.State.FAILED)
+        throw new IllegalStateException("Watching the recovery failed.", looking.exceptionNow());
       int limit = HoldSamples.limit(app);
       if (finished)
         return measurement.outcome(
