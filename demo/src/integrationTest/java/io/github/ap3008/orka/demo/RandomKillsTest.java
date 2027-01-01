@@ -7,13 +7,8 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
 import io.github.ap3008.orka.core.testing.OrderChecker.Violation;
-import io.github.ap3008.orka.demo.KillHistory.Claim;
-import io.github.ap3008.orka.demo.KillHistory.LoggedRun;
-import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,10 +33,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
@@ -70,56 +63,6 @@ class RandomKillsTest {
   private static final int PARTITIONS = 6;
   private static final Path REPORTS = Path.of("build", "reports", "random-kills");
 
-  /**
-   * A sequence numbers every step of the history, because a clock can step back. The times are only
-   * for people. The triggers note which app, by its connection's name, takes a partition over or
-   * changes a lease, in the same transaction.
-   */
-  private static final String HISTORY =
-      """
-      create sequence step;
-      create table apps (name text primary key, died bigint);
-      create table failures (active boolean not null);
-      insert into failures values (true);
-      create table runs (
-        id bigserial primary key,
-        customer text not null,
-        sequence_number bigint not null,
-        partition int not null,
-        app text not null,
-        worker boolean not null,
-        started bigint not null default nextval('step'),
-        finished bigint,
-        time timestamptz not null default clock_timestamp(),
-        succeeded boolean not null default false
-      );
-      create index on runs (customer, sequence_number);
-      create index on runs (app);
-      create table claims (
-        partition int not null,
-        customer text,
-        app text not null default current_setting('application_name'),
-        step bigint not null default nextval('public.step'),
-        time timestamptz not null default clock_timestamp()
-      );
-      create function log_owner() returns trigger language plpgsql as $$
-        begin
-          insert into public.claims (partition) values (new.partition);
-          return null;
-        end $$;
-      create function log_lease() returns trigger language plpgsql as $$
-        begin
-          insert into public.claims (partition, customer)
-          values (new.partition, convert_from(new.record_key, 'UTF8'));
-          return null;
-        end $$;
-      create trigger log_owner after insert or update of epoch on orka.partition_claim
-        for each row execute function log_owner();
-      create trigger log_lease after update of lease_token on orka.held_key
-        for each row when (old.lease_token is distinct from new.lease_token)
-        execute function log_lease();
-      """;
-
   private record App(String name, Process process) {}
 
   private static final KafkaContainer kafka = new Containers().kafka();
@@ -143,10 +86,7 @@ class RandomKillsTest {
     var database =
         new DriverManagerDataSource(
             postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-    new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(database);
-    PostgresSchema.migrate(database);
-    jdbc = new JdbcTemplate(database);
-    jdbc.execute(HISTORY);
+    jdbc = RunHistory.create(database);
   }
 
   @AfterAll
@@ -160,12 +100,7 @@ class RandomKillsTest {
   void stop() throws Exception {
     started.forEach(app -> app.process().destroyForcibly());
     producer.shutdownNow();
-    for (var table :
-        List.of(
-            "apps", "runs", "claims", "orka.partition_claim", "orka.held_key", "orka.held_event")) {
-      var rows = jdbc.queryForList("select t::text from " + table + " t", String.class);
-      Files.write(REPORTS.resolve(table + ".txt"), rows);
-    }
+    RunHistory.save(jdbc, REPORTS);
   }
 
   /** G1, G2, G4 and G5. Every event finishes, and in order, wherever the kills hit. */
@@ -202,7 +137,7 @@ class RandomKillsTest {
       kill(app);
     }
 
-    var history = KillHistory.judge(arrivals, runs(), claims());
+    var history = KillHistory.judge(arrivals, RunHistory.runs(jdbc), RunHistory.claims(jdbc));
     System.out.printf(
         "RANDOM KILLS: %d with seed %d, took %d s: %s%n",
         kills.size(), plan.seed(), Duration.between(start, Instant.now()).toSeconds(), history);
@@ -319,40 +254,6 @@ class RandomKillsTest {
       }
     }
     return true;
-  }
-
-  private static List<LoggedRun> runs() {
-    return jdbc.query(
-        """
-        select *, coalesce(finished, greatest(started, died)) as ended
-        from runs join apps on name = app order by id
-        """,
-        (row, i) ->
-            new LoggedRun(
-                new Event(row.getString("customer"), row.getLong("sequence_number")),
-                row.getInt("partition"),
-                row.getString("app"),
-                row.getBoolean("worker"),
-                step(row, "started"),
-                step(row, "ended"),
-                row.getBoolean("succeeded"),
-                row.getObject("finished") == null));
-  }
-
-  private static List<Claim> claims() {
-    return jdbc.query(
-        "select * from claims",
-        (row, i) ->
-            new Claim(
-                row.getInt("partition"),
-                row.getString("customer"),
-                row.getString("app"),
-                step(row, "step")));
-  }
-
-  /** The order checker compares times, so each step becomes a millisecond. */
-  private static Instant step(ResultSet row, String column) throws SQLException {
-    return Instant.ofEpochMilli(row.getLong(column));
   }
 
   private static int count(String table) {
