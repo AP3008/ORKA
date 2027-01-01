@@ -22,4 +22,10 @@ record Outcome(
     Group failing,
     HoldSamples.Summary holds,
     Usage usage,
-    Backlog.Summary backlog) {}
+    Backlog.Summary backlog) {
+
+  /** Of all customers, including the warm-up. */
+  long outOfOrder() {
+    return warmUp.outOfOrder() + healthy.counts().outOfOrder() + failing.counts().outOfOrder();
+  }
+}

@@ -17,7 +17,7 @@ class OrkaListener {
     this.handler = handler;
   }
 
-  @OrderedRetry
+  @OrderedRetry(maxHeldPerPartition = "${demo.orka.max-held-per-partition:10000}")
   @KafkaListener(topics = "${demo.topic}")
   void onPayment(ConsumerRecord<String, PaymentEvent> record) throws InterruptedException {
     handler.handle(record);

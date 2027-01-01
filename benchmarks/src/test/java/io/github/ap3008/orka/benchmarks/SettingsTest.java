@@ -2,6 +2,7 @@ package io.github.ap3008.orka.benchmarks;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -170,6 +173,45 @@ class SettingsTest {
     assertEquals(a, Benchmark.settings(size, Setup.E, false, changes));
     assertEquals(0, a.failureSeconds());
     assertEquals(List.of(), a.namesOfFailingCustomers());
+  }
+
+  /** Otherwise B4 would measure the fallback, and the other scenarios wouldn't measure ORKA. */
+  @Test
+  void onlyTheRunsOfB4RaiseTheHoldLimit() {
+    var limit = "demo.orka.max-held-per-partition";
+    for (var size : List.of("smoke", "trial", "full")) {
+      assertFalse(Runner.applicationSettings(Setup.E, Settings.of(size)).containsKey(limit));
+      for (var changes : RecoveryRuns.changes(size)) {
+        var settings = Settings.of(size).with(parsed(changes));
+        assertEquals("50000", Runner.applicationSettings(Setup.E, settings).get(limit));
+      }
+    }
+  }
+
+  /** The length of the failure decides the retry delays, so it must not differ between shapes. */
+  @ParameterizedTest
+  @ValueSource(strings = {"smoke", "trial", "full"})
+  void bothShapesOfB4GetAboutTheSameShareOfTheEvents(String size) {
+    for (int i = 0; i < 4; i += 2) {
+      var one = Settings.of(size).with(parsed(RecoveryRuns.changes(size).get(i)));
+      var many = Settings.of(size).with(parsed(RecoveryRuns.changes(size).get(i + 1)));
+      assertEquals(one.failUntilHeld(), many.failUntilHeld());
+      assertEquals(one.measuredSeconds(), many.measuredSeconds());
+      assertEquals(weight(one), weight(many), 0.05 * weight(one));
+    }
+  }
+
+  /** In the traffic, a customer's share is 1 / rank. */
+  private static double weight(Settings settings) {
+    return IntStream.range(0, settings.failingCustomers())
+        .mapToDouble(i -> 1.0 / (settings.firstFailingCustomer() + i))
+        .sum();
+  }
+
+  private static Map<String, String> parsed(List<String> changes) {
+    return changes.stream()
+        .map(change -> change.split("=", 2))
+        .collect(Collectors.toMap(parts -> parts[0], parts -> parts[1]));
   }
 
   /** A machine that gets slower must not always slow the same setup. */

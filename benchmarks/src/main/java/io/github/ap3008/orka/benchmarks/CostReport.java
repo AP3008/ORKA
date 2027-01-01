@@ -87,14 +87,7 @@ final class CostReport {
       throw new IllegalArgumentException("The costs per event are missing.");
     }
     var first = results.getFirst();
-    for (var result : results) {
-      if ((result.commit().uncommittedChanges() && !first.size().equals("smoke"))
-          || !result.commit().equals(first.commit())
-          || !result.machine().equals(first.machine())
-          || !result.size().equals(first.size())) {
-        throw new IllegalArgumentException("Expected clean runs from one commit, machine, size.");
-      }
-    }
+    Report.requireOneMachine(results);
     Files.writeString(
         folder.resolve("report.md"),
         throughput(first, catchUp) + steady(runs, steady) + perEvent(costs));
@@ -164,12 +157,7 @@ final class CostReport {
     var text = new StringBuilder();
     text.append(
         "# %s: ORKA lost %s of the throughput while catching up on a backlog — %s\n\n"
-            .formatted(
-                verdict.label,
-                percent(loss.median()),
-                first.size().equals("trial")
-                    ? "trial run on a shared machine, not a headline result"
-                    : first.size()));
+            .formatted(verdict.label, percent(loss.median()), Report.label(first)));
     text.append(
         "Goal: at most 3%. 10% or more: stop and rethink. Lost is (A − E) / A, for each run of A (plain listener) and the run of E (ORKA) beside it. Below 0%, E was faster.\n\n");
     text.append(

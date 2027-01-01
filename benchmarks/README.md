@@ -81,6 +81,58 @@ What the numbers include:
 - The demo app has **no Micrometer registry**, as in every other benchmark. With one, ORKA also queries the database for its gauges every 30 seconds.
 - Per event, only the consumer thread is counted, from the poll that returns the event to the next poll: calls that save progress at the Kafka client, and statements, commits and rollbacks at JDBC. ORKA's workers and the takeover of the partition aren't in it.
 
+## How fast ORKA recovers (B4)
+
+Start **benchmarks** in GitHub Actions with scenario B4 and size `trial`. This is a **trial run on a shared machine, not a headline result**. On a dedicated machine, with a clean checkout:
+
+```sh
+./gradlew :benchmarks:run --args='full B4'
+```
+
+The raw files and `report.md` go to a new folder, `benchmarks/results/<time>-<size>-B4`. To write the report again: `./gradlew :benchmarks:run --args='report B4 results/<folder>'`. `smoke B4` holds 20 and 100 events and only checks that everything works.
+
+Only `E` runs, at 50% of A's maximum. Customers fail at once until 1,000 or 10,000 events are held (`failUntilHeld`). Then the handler works again, while the traffic of all customers goes on. `trial` repeats the four runs 3 times and `full` 5 times.
+
+- **The recovery starts** when the handler works again, and **ends** when the last hold is lifted in the database, which is a little later than the last successful run. The runner looks every 20 ms. Each raw file has how far apart the looks around the end really were (`precisionMillis`): the recovery is at most that much shorter than shown. These queries take a connection from the app’s pool and a little of the database’s time, in every run of B4.
+- **The recovery includes the wait for the next attempt**, up to 72 s after a long failure. `failureMillis` and `longestWaitMillis` say how long the failure lasted and when the last of the held customers was due.
+- `heldAtStart` is what was really held when the failure ended, a few more than the aim. `joinedLater` are events that arrived during the recovery and were held behind the older ones of their customer.
+- **Which customers:** either customer 10 alone, or the 100 customers from rank 951. Both groups get about 1% of all events, so it takes both about as long to reach the aim, and the retries are about as far apart when the failure ends. Only the shape differs. The busiest customer gets 10%, which would end the failure after seconds.
+- **`maxHeldPerPartition` is 50,000 in B4 only**, set with `demo.orka.max-held-per-partition` and recorded under `application` and `holds` in the raw file. With ORKA's default of 10,000, the partition of the one customer would stop, and B4 would measure the fallback.
+
+## Where ORKA stops helping (B5)
+
+Start **benchmarks** in GitHub Actions with scenario B5, size `trial` and the delay before a failure (0 or 1 second). This is a **trial run on a shared machine, not a headline result**. On a dedicated machine, with a clean checkout:
+
+```sh
+./gradlew :benchmarks:run --args='full B5 failureDelaySeconds=1'
+```
+
+It repeats B1 with 1, 10, 100 and 1,000 failing customers of 10,000, for every setup but `A`, with the failure, the load and the drain of B1. `trial` has 2 rounds, because 3 could take longer than a job may run, and `full` has 5. `smoke` has 1 and 10 of 100 customers. To write the report again: `./gradlew :benchmarks:run --args='report B5 results/<folder>'`.
+
+- **Which customers fail decides the result.** They are consecutive ranks from rank 100, the same for every setup. With 10,000 customers, they get about 0.1%, 1%, 7% and 25% of all events. Rank 100 is B1's medium case, where ORKA helps with one failing customer, so only the number of failing customers changes from there. **The result doesn't hold for any other customers**: the busiest customer alone gets 10% of all events and already makes ORKA worse than blocking retry (see above).
+- **ORKA “helps”** if the median healthy p99 of `E` is lower than that of the better of `B-growing` and `B-fixed`, compared before rounding. These two lose no event and run none out of order, as `E`. `C` drops events and `D` runs them out of order, so the report shows them but doesn't compare with them. Healthy events that didn't finish count as the slowest ones in this comparison.
+- **From the first number where ORKA doesn't help, it “no longer helps”.** If it helps again with more failing customers, the sentence says so. If too many healthy events didn't finish in any setup to compare them, it says that too.
+- **The median (p50) doesn't decide, but it is shown** next to the p99. Where it points the other way, the sentence says so with both pairs of numbers. As in the rest of the report, two medians count as different only if their ranges don't overlap. Unfinished events count as the slowest in both.
+- **Every newly failing customer costs at least one failed run on the consumer thread**, with ORKA too. With failures after 1 s, 1,000 customers on 12 threads are about 83 s for each thread. At the hold limit, that run is repeated every second until there is room.
+- **How often ORKA reached its hold limit** is how many times a partition stopped there (`holds.fallbacks.atLimit`). A stop ends once there is room for the event that waits, so a full partition can stop many times. ORKA logs one line for each stop, and the runner counts those lines in memory instead of writing them. So it sees short stops, unlike the samples of held events. ORKA names only the first reason of a stop, so one that began for another reason is under `others`, also if it met the limit later. Runs of `E` in B1 and B2 have this number in their raw files too.
+
+### What the trials showed
+
+Healthy delays in seconds, medians of 2 runs on `3ca5b95`, with [instant failures](https://github.com/AP3008/ORKA/actions/runs/53094926150) at 7,750 events/s and [failures after 1 s](https://github.com/AP3008/ORKA/actions/runs/53094928902) at 4,625 events/s. Each was a **trial run on a shared machine, not a headline result**. The better blocking retry was `B-fixed` each time.
+
+| Failure | Failing customers | p99 E | p99 B-fixed | p50 E | p50 B-fixed |
+|---|---:|---:|---:|---:|---:|
+| Instant | 100 | 0.55 | 59.6 | 0.006 | 17.6 |
+| Instant | 1,000 | 68.4 | 59.9 | 0.058 | 18.2 |
+| After 1 s | 100 | 9.5 | 59.5 | 0.006 | 15.6 |
+| After 1 s | 1,000 | 59.1 | 59.6 | 19.5 | 16.1 |
+
+ORKA clearly helped up to 100 failing customers from rank 100. At 1,000, it was no real help with failures after 1 s: the p99 was under 1% better and the median worse. With instant failures, the median was much lower than with blocking retry, but the p99 was higher.
+
+- **Measured:** no partition stopped at the hold limit in any run, so the limit isn't why ORKA stops helping here. With instant failures it was close, though: the samples found up to 9,978 of 10,000 events held in the fullest partition.
+- **Inferred, failures after 1 s:** the consumer threads were busy with first failures. Each run with 1,000 customers had 952 failed runs of 1 s. The 12 consumer threads and ORKA's 4 workers together have time for about 960 in the 60 s that the failure lasts. The samples found at most 198 events held in the fullest partition.
+- **Inferred, instant failures:** storing the holds on the consumer thread was the bottleneck. About 1,900 events/s belonged to failing customers. The raw files don't show where the time went, so they don't prove this.
+
 ## Choosing the load
 
 `trial` and `full` have no load of their own. First find the highest load that A sustains, then give that file to every comparison run, which uses 50% of it and records where it came from:
@@ -158,6 +210,6 @@ The [Parallel Consumer](https://github.com/astubbs/parallel-consumer) is an alte
 
 The generator, the app and ORKA's workers share one JVM, and Kafka and PostgreSQL run on the same machine. That is the same for every setup. PostgreSQL runs with `fsync` on, which Testcontainers would turn off.
 
-ORKA runs with its own default settings, such as the retry delays. They belong to the commit in the file.
+ORKA runs with its own default settings, such as the retry delays, except for the hold limit in B4. They belong to the commit in the file.
 
 Results go to `benchmarks/results`, which git ignores.

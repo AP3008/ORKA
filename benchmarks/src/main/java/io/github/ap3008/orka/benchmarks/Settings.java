@@ -16,7 +16,8 @@ import tools.jackson.databind.node.ObjectNode;
  * @param failingCustomers how many customers fail, starting at firstFailingCustomer. They are
  *     measured apart from the healthy ones, also if {@code failureSeconds} is 0.
  * @param failureStartSeconds when they start to fail, counted from the end of the warm-up
- * @param failureSeconds how long they fail
+ * @param failureSeconds how long they fail, unless {@code failUntilHeld} is set
+ * @param failUntilHeld how many held events end the failure, for B4, or 0
  * @param failureDelaySeconds how long a run takes before it fails, 0 to fail at once
  * @param drainLimitSeconds how long the runner waits for unfinished events after the last was sent
  */
@@ -32,6 +33,7 @@ record Settings(
     int failingCustomers,
     int failureStartSeconds,
     int failureSeconds,
+    int failUntilHeld,
     int failureDelaySeconds,
     int drainLimitSeconds,
     long seed) {
@@ -79,7 +81,7 @@ record Settings(
                       "30",
                       "drainLimitSeconds",
                       "600"));
-      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 1, 60, 60, 0, 900, 1);
+      case "full" -> new Settings(10_000, 12, 12, 20, 0, 120, 300, 1, 1, 60, 60, 0, 0, 900, 1);
       default -> throw new IllegalArgumentException("Unknown size: " + size);
     };
   }
