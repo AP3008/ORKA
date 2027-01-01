@@ -14,7 +14,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * The verdict on a finished {@link RandomKillsTest}.
+ * The verdict on a finished {@link RandomKillsTest} or {@link FrozenInstanceTest}.
  *
  * @param cutShort handler runs that a kill ended; they count as failed, even if the kill came after
  *     their effect
