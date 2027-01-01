@@ -3,6 +3,7 @@ package io.github.ap3008.orka.spring.internal;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.stream.Collectors.joining;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.ap3008.orka.core.internal.GroupPartition;
 import io.github.ap3008.orka.core.internal.HoldStore;
@@ -10,11 +11,13 @@ import io.github.ap3008.orka.core.internal.RawEvent;
 import io.github.ap3008.orka.spring.OrderedRetry;
 import io.github.ap3008.orka.store.postgres.internal.PostgresHoldStore;
 import io.github.ap3008.orka.store.postgres.internal.PostgresSchema;
+import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -31,6 +34,7 @@ import org.springframework.boot.json.JsonParserFactory;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
 
 /**
  * Compares {@code docs/guide.md} with the code, and runs its examples without a Kafka. Gradle runs
@@ -93,15 +97,21 @@ class GuideTest {
                   .map(meter -> meter.getId())
                   .filter(id -> id.getName().startsWith("orka."))
                   .toList();
-          assertThat(metrics)
-              .isNotEmpty()
-              .allSatisfy(id -> {
-                assertThat(guide).contains("| `" + id.getName() + "` |");
-                assertThat(id.getTags())
-                    .allSatisfy(tag -> assertThat(guide).contains("`" + tag.getKey() + "`"))
-                    .filteredOn(tag -> !List.of("group", "topic").contains(tag.getKey()))
-                    .allSatisfy(tag -> assertThat(guide).contains("`" + tag.getValue() + "`"));
-              });
+          var rows = new HashMap<String, String>();
+          Pattern.compile("^\\| `(orka\\.[\\w.]+)` \\| (Gauge|Counter|Timer) .*", Pattern.MULTILINE)
+              .matcher(guide)
+              .results()
+              .forEach(row -> rows.put(row.group(1), row.group()));
+          assertThat(metrics).extracting(id -> id.getName()).hasSameElementsAs(rows.keySet());
+          for (var id : metrics) {
+            assertThat(id.getTags()).extracting(Tag::getKey).contains("group", "topic");
+            for (var tag : id.getTags()) {
+              if (!List.of("group", "topic").contains(tag.getKey())) {
+                assertThat(rows.get(id.getName()))
+                    .contains("`" + tag.getKey() + "`", "`" + tag.getValue() + "`");
+              }
+            }
+          }
         });
   }
 
@@ -152,6 +162,27 @@ class GuideTest {
     assertThat(database.query("select cents::text from balance")).containsExactly("50");
   }
 
+  /** G1. If the ID stayed behind without its effect, the retry would do nothing. */
+  @Test
+  void theEventIdExampleStartsCleanAfterAFailure() {
+    var database = TestDatabase.create();
+    database.execute(sqlWith("create table handled_payment"));
+    database.execute("insert into balance values ('sam', 0)");
+
+    app(database)
+        .withBean(BalanceListener.class)
+        .run(context -> {
+          var listener = context.getBean(BalanceListener.class);
+          database.execute("alter table balance rename to missing");
+          assertThatThrownBy(() -> listener.handle(new Payment("payment", "sam", 1)))
+              .isInstanceOf(DataAccessException.class);
+          database.execute("alter table missing rename to balance");
+          listener.handle(new Payment("payment", "sam", 1));
+        });
+
+    assertThat(database.query("select cents::text from balance")).containsExactly("1");
+  }
+
   /** Runs the SQL as a team with {@code orka.migrate=false} does, and the app with its rights. */
   @Test
   void theSqlWorksAndGivesTheAppEnoughRights() throws Exception {
@@ -178,7 +209,11 @@ class GuideTest {
           assertThat(holds.nothingIsHeld()).isTrue();
           assertThat(database.query("select h::text from (" + heldKeys + ") h")).isEmpty();
 
-          hold(context.getBean(OrkaDatabase.class).store(), "sam", "priya");
+          hold(
+              context.getBean(OrkaDatabase.class).store(),
+              new GroupPartition("balances", "payments", 0),
+              "sam",
+              "priya");
           assertThat(holds.nothingIsHeld()).isFalse();
           assertThat(database.query("select h::text from (" + heldKeys + ") h"))
               .containsExactly("(balances,payments,2)");
@@ -190,8 +225,9 @@ class GuideTest {
   }
 
   /**
-   * G1. Skips an event and recreates its topic. Without the guide's SQL, the new event at the same
-   * position would never run.
+   * G1. An owner leaves out every position that is stored, so a new topic's event at the position
+   * of a skipped one would never run. Held events and other groups and topics stay, even if the SQL
+   * is run too early.
    */
   @Test
   void theSqlForARecreatedTopicForgetsTheOldPositions() {
@@ -199,8 +235,15 @@ class GuideTest {
     PostgresSchema.migrate(database.connect());
     var store = new PostgresHoldStore(database.connect());
     var partition = new GroupPartition("balances", "payments", 0);
-    store.raiseEpoch(new GroupPartition("another group", "payments", 0));
-    hold(store, "sam", "priya");
+    hold(store, partition, "sam", "priya");
+    for (var other :
+        List.of(
+            new GroupPartition("another group", "payments", 0),
+            new GroupPartition("balances", "another topic", 0))) {
+      hold(store, other, "lee");
+      var key = store.list(other.group(), other.topic(), false, null, 1).getFirst();
+      store.skip(other, key.keyHash(), key.oldestPosition(), "Ada", "bad data");
+    }
     var keys = store.list("balances", "payments", false, null, 2);
     var skipped = keys.get(0);
     store.skip(partition, skipped.keyHash(), skipped.oldestPosition(), "Ada", "bad data");
@@ -208,9 +251,15 @@ class GuideTest {
 
     database.execute(sqlWith("delete from orka.held_event"));
 
-    assertThat(database.query("select state from orka.held_event")).containsExactly("HELD");
-    assertThat(database.query("select group_id from orka.partition_claim"))
-        .containsExactly("another group");
+    assertThat(
+            database.query(
+                "select group_id || ', ' || topic || ', ' || state from orka.held_event"))
+        .containsExactlyInAnyOrder(
+            "balances, payments, HELD",
+            "another group, payments, SKIPPED",
+            "balances, another topic, SKIPPED");
+    assertThat(database.query("select group_id || ', ' || topic from orka.partition_claim"))
+        .containsExactlyInAnyOrder("another group, payments", "balances, another topic");
     assertThat(takeOver(store, partition).storedPositions())
         .containsExactly(keys.get(1).oldestPosition());
   }
@@ -220,8 +269,7 @@ class GuideTest {
   }
 
   /** Each key needs attention at once. */
-  private static void hold(PostgresHoldStore store, String... keys) {
-    var partition = new GroupPartition("balances", "payments", 0);
+  private static void hold(PostgresHoldStore store, GroupPartition partition, String... keys) {
     long epoch = store.raiseEpoch(partition);
     store.takeOver(partition, epoch, 0);
     for (int i = 0; i < keys.length; i++) {

@@ -18,13 +18,13 @@ Say an event of the customer Sam fails. Sam's key is now **on hold**:
 2. Sam's later events are stored behind it, without running.
 3. Background threads, the **workers**, retry the oldest one. The waits between the attempts grow.
 4. Once it succeeds, the others run in order, and the hold ends.
-5. If it fails too often, Sam's key **needs attention**. ORKA stops retrying and waits for a person.
+5. If it fails too often, Sam's key **needs attention**. ORKA stops retrying and waits for an **operator**, a person who retries or skips events.
 
 Events with other keys run as usual. An event without a key has no order to protect, so it is held alone and nothing waits for it.
 
 ORKA's promises:
 
-- **Nothing is lost.** An event is handled, is held, or was skipped by a person, which is recorded.
+- **Nothing is lost.** An event is handled, is held, or was skipped by an operator, which is recorded.
 - **Order per key.** An event doesn't run for the first time while an earlier one with the same key is unfinished.
 - **At least once.** An event can run again. ORKA doesn't offer "exactly once". See [what your handler must cope with](#what-your-handler-must-cope-with).
 
@@ -54,7 +54,7 @@ An event counts as failed if the method throws. If you catch an exception and re
 
 ### Database
 
-ORKA uses your app's only or primary `DataSource`. It creates its tables when the app starts, in a schema of their own, `orka`. Your own tables and Flyway migrations are not touched. The app doesn't start if it can't reach the database.
+ORKA uses your app's only or primary `DataSource`. It creates its tables when an app with an `@OrderedRetry` listener starts, in a schema of their own, `orka`. Your own tables and Flyway migrations are not touched. Such an app doesn't start if it can't reach the database.
 
 **Another database.** If your app has several, mark the one for ORKA with `@OrkaDataSource`. `defaultCandidate = false` keeps the rest of your app on the `DataSource` it uses now.
 
@@ -97,7 +97,7 @@ These belong to one listener. Set them on `@OrderedRetry`:
 
 | Setting | Default | What it does, and what you trade |
 | -- | -- | -- |
-| `maxAttempts` | `100` | How often one event may fail, its first run included, before its key needs attention. With the default waits, 100 take about 94 minutes. More survive a longer outage without a person. Fewer tell you sooner about an event that can never succeed. |
+| `maxAttempts` | `100` | How often one event may fail, its first run included, before its key needs attention. With the default waits, 100 take about 94 minutes. More survive a longer outage without an operator. Fewer tell you sooner about an event that can never succeed. |
 | `initialDelay` | `1s` | The wait after the first failure. It doubles each time. A short one helps after a brief failure, but calls a system in trouble more often. Workers look for due events once a second. |
 | `maxDelay` | `60s` | The longest wait, at most 365 days. Each wait is also up to 20% shorter or longer, at random. A short one notices sooner that an outage is over, but uses up `maxAttempts` sooner. |
 | `maxHeldPerPartition` | `10000` | How many events may be held per partition. At the limit, [the partition stops](#one-busy-customer-can-stop-a-partition). A higher limit survives a longer outage, but needs more space in your database. |
@@ -108,7 +108,7 @@ These are for the whole app, in `application.yml`:
 | Setting | Default | What it does, and what you trade |
 | -- | -- | -- |
 | `orka.migrate` | `true` | Whether ORKA creates and updates its tables. See [Database](#database). |
-| `orka.skipped-retention` | `7d` | How long ORKA keeps the contents of an event that a person skipped. Longer gives you more time to notice a mistake, but keeps customer data for longer. |
+| `orka.skipped-retention` | `7d` | How long ORKA keeps the contents of an event that an operator skipped. Longer gives you more time to notice a mistake, but keeps customer data for longer. |
 
 The values on the annotation can be placeholders, so that they come from `application.yml`:
 
@@ -140,7 +140,7 @@ To share settings between listeners, put `@OrderedRetry` on an annotation of you
 
 ### Refused setups
 
-The app doesn't start if a listener with `@OrderedRetry` has one of these. The message names the method and says what to do instead.
+The app doesn't start if a listener with `@OrderedRetry` has one of these. The message names the method and says what to do instead. If the listener is in a lazy bean, creating that bean fails instead.
 
 - A batch listener.
 - An acknowledgement mode other than `RECORD` or `BATCH`, or `enable.auto.commit=true`.
@@ -153,17 +153,19 @@ The app doesn't start if a listener with `@OrderedRetry` has one of these. The m
 - A `Consumer` or `Acknowledgment` parameter, or a bean that is `ConsumerSeekAware`.
 - `@OrderedRetry` on a `@KafkaHandler` method, or on a method without `@KafkaListener`.
 - Two `@OrderedRetry` listeners in one app with the same group and topic.
-- A consumer factory other than `DefaultKafkaConsumerFactory` itself. Subclasses are refused too.
+- A consumer factory other than `DefaultKafkaConsumerFactory` itself. Subclasses are refused too, and so is a container factory that isn't a Spring bean.
 - A `containerPostProcessor` of your own.
 
 ## What your handler must cope with
 
 ### An event can run more than once
 
-This happens, for example, if the app is killed after your method finished but before ORKA or Kafka saved that, or while PostgreSQL is down and ORKA can't hold a failed event. So give each event an ID where you send it, and store the ID in the same transaction as the effect:
+This happens, for example, if the app is killed after your method finished but before ORKA or Kafka saved that. It also happens while PostgreSQL is down and ORKA can't hold a failed event.
+
+So give each event an ID where you send it, and store the ID in the same transaction as the effect:
 
 ```java
-@Transactional
+@Transactional(rollbackFor = Exception.class)
 @OrderedRetry
 @KafkaListener(topics = "payments", groupId = "balances")
 public void handle(Payment payment) {
@@ -184,7 +186,7 @@ create table handled_payment (id text primary key);
 create table balance (customer_id text primary key, cents bigint not null);
 ```
 
-The primary key does the work. If the same event runs twice at once, the second insert waits for the first transaction, and then adds nothing. If the method fails, both changes are undone and the retry starts clean. Don't check with a `select` first: two runs could both find nothing.
+The primary key does the work. If the same event runs twice at once, the second insert waits for the first transaction, and then adds nothing. If the method fails, both changes are undone and the retry starts clean. Keep `rollbackFor`: without it, Spring commits when your method throws a checked exception. The ID would then be stored without its effect, and the retry would do nothing. Don't check with a `select` first: two runs could both find nothing.
 
 For an effect outside your database, pass the event ID along if the other system accepts an idempotency key. If not, that effect can happen twice.
 
@@ -194,9 +196,9 @@ The workers run your method on their own threads, beside the consumer threads. S
 
 ### A server that was frozen can finish late runs
 
-A server can freeze for minutes, for example in a long garbage collection pause or while its virtual machine is moved. Another instance then takes over its partitions and events. When the first one wakes up, it doesn't know that yet. It can finish the run it was in, and it can run other events that it had already fetched or still gets before it notices. Those events may run a second time, and late.
+A server can freeze for minutes, for example in a long garbage collection pause or while its virtual machine is moved. Another instance then takes over its partitions and events. When the first one wakes up, it doesn't know that yet. It can finish the run it was in, and it can run events of other customers that it had already fetched or still gets before it notices. Those events may run a second time, and late.
 
-No library can prevent this. ORKA's own tables and the group's progress stay correct, but ORKA can't undo what your method did. An event ID as above keeps such a run from counting twice. The same can happen without a freeze, if your method takes longer than Kafka's `max.poll.interval.ms`.
+No library can prevent this. ORKA's own tables and the group's progress stay correct, but ORKA can't undo what your method did. An event ID as above keeps such a run from counting twice. The same can happen without a freeze, if all events of one poll together take longer than Kafka's `max.poll.interval.ms`.
 
 ### A handler that fails halfway repeats its side effects
 
@@ -300,7 +302,7 @@ If PostgreSQL was down, you don't need to do anything. Meanwhile, customers who 
 
 ### One busy customer can stop a partition
 
-A partition may hold `maxHeldPerPartition` events. At the limit, the next event that has to be held stops the partition until there is room. Nothing is lost, but **every customer on that partition waits**, and so may those on other partitions of the same consumer thread.
+A partition may hold `maxHeldPerPartition` events. At the limit, the next event that has to be held stops the partition until there is room. **Every customer on that partition waits**, and so may those on other partitions of the same consumer thread. Nothing is lost, as long as Kafka's retention doesn't delete the waiting events from the topic.
 
 One very busy customer on hold can use up the whole limit alone. At 10 events a second, 10,000 events are reached in about 17 minutes, long before the key needs attention. So:
 
@@ -314,9 +316,9 @@ ORKA stores the held event as it arrived, in the schema `orka`: its key, value, 
 
 | Event | How long its contents stay |
 | -- | -- |
-| Held | Until it is handled or skipped. There is no time limit, so a key that needs attention keeps its data until somebody acts. |
-| Handled | Wiped at once, in the transaction that records the success. Only its position stays, until ORKA stores a later event of that partition. |
-| Skipped | Wiped once `orka.skipped-retention` has passed, within about an hour. Its position, and who skipped it, when and why, stay for good. So don't write customer data into the reason. |
+| Held | Until it is handled or skipped. There is no time limit, so a key that needs attention keeps its data until an operator acts. |
+| Handled | Wiped at once, in the transaction that records the success. Only its position, its number of attempts and two times stay, until ORKA stores a later event of that partition. |
+| Skipped | Wiped once `orka.skipped-retention` has passed, within about an hour. Its position, and who skipped it, when and why, stay for good, unless you [recreate the topic](#how-to-drain). So don't write customer data into the reason. |
 
 - Every instance with an `@OrderedRetry` listener wipes old skipped events when it starts, and then once an hour. If only apps without such a listener run, nobody does.
 - This covers all groups in the database. If several apps share one, **the shortest `orka.skipped-retention` wins**.
@@ -377,7 +379,7 @@ The tables may change between versions of ORKA, so don't build on them.
 2. Keep the app running until nothing is held. ORKA retries only while the listener runs and isn't paused. [Retry or skip](#a-key-needs-attention) the keys that need attention.
 3. Stop every instance.
 4. Look again with the SQL above, because an event may have failed in the meantime. If there is a row for your group and topic, start the app and go back to step 2.
-5. Make the change, and start the app.
+5. Make the change, start the app, and then the producers.
 
 **If you recreate a topic, do one more thing in step 5.** ORKA still knows the positions of handled and skipped events. In the new topic, it would leave out the event at the position of a skipped one. So delete what it remembers. The app must be stopped, and nothing may be held. Do this for each group that reads the topic with ORKA:
 

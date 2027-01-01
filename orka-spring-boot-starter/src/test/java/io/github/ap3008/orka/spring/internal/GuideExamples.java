@@ -15,7 +15,7 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-/** The Java code of {@code docs/guide.md} is a copy of parts of this file. */
+/** This and the other classes of this file are the Java code of {@code docs/guide.md}. */
 record Order(String id) {}
 
 record Refund(String id) {}
@@ -55,7 +55,7 @@ class BalanceListener {
     this.jdbc = jdbc;
   }
 
-  @Transactional
+  @Transactional(rollbackFor = Exception.class)
   @OrderedRetry
   @KafkaListener(topics = "payments", groupId = "balances")
   public void handle(Payment payment) {
