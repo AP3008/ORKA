@@ -1,5 +1,9 @@
 package io.github.ap3008.orka.demo;
 
+import static io.github.ap3008.orka.core.testing.OrderChecker.Guarantee.G1_NO_LOSS;
+import static io.github.ap3008.orka.core.testing.OrderChecker.Guarantee.G2_ORDER_PER_KEY;
+import static io.github.ap3008.orka.core.testing.OrderChecker.Guarantee.G5_REPEATS_IN_ORDER;
+
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
 import io.github.ap3008.orka.core.testing.OrderChecker.Violation;
 import java.io.IOException;
@@ -44,15 +48,18 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 public final class RandomKills implements AutoCloseable {
 
-  public static final int PARTITIONS = 6;
+  private static final int PARTITIONS = 6;
   private static final String TOPIC = "random-kills";
   private static final String ORKA = "orka";
 
   /**
    * What came of it.
    *
-   * @param outOfOrder violations of the order per customer. One event can cause two: it ran too
-   *     early, and a repeat left a gap.
+   * @param finished whether every event was finished in time. If not, the unfinished ones are in
+   *     {@code lost}.
+   * @param outOfOrder events that started before an earlier one of their customer had succeeded
+   * @param gaps successful runs whose next successful run of the same customer skipped an event.
+   *     Mostly another view of the same broken order, but it also finds repeats out of order.
    * @param repeats successful runs of events that had already succeeded. A run that was cut short
    *     doesn't count as successful, even if it had its effect.
    * @param lateRuns runs by an app that had lost its partition or lease, or null without ORKA,
@@ -60,9 +67,11 @@ public final class RandomKills implements AutoCloseable {
    * @param ledgerRows events that had their effect
    */
   public record Outcome(
+      boolean finished,
       int sent,
       int lost,
       int outOfOrder,
+      int gaps,
       int repeats,
       Integer lateRuns,
       int ledgerRows,
@@ -142,7 +151,7 @@ public final class RandomKills implements AutoCloseable {
   /**
    * Kills as often as asked, then waits until every event is finished.
    *
-   * @throws Exception also if an app dies by itself, or if events are left
+   * @throws Exception also if an app dies by itself
    */
   public Outcome run(int count) throws Exception {
     var kills = plan.kills(count);
@@ -164,13 +173,12 @@ public final class RandomKills implements AutoCloseable {
     jdbc.update("update failures set active = false");
     sending = false;
     var arrivals = traffic.get(2, TimeUnit.MINUTES);
-    Files.write(folder.resolve("sent.txt"), arrivals.stream().map(Event::toString).toList());
-    Exception unsettled = null;
+    var finished = true;
     try {
       awaitWhileAlive(
           Duration.ofMinutes(5), () -> progressIsAtTheEnd() && count("orka.held_key") == 0);
-    } catch (Exception e) {
-      unsettled = e;
+    } catch (TimeoutException e) {
+      finished = false;
     }
     for (var app : apps) {
       kill(app);
@@ -187,13 +195,12 @@ public final class RandomKills implements AutoCloseable {
     Files.write(
         folder.resolve("violations.txt"),
         history.report().violations().stream().map(Violation::toString).toList());
-    if (unsettled != null) {
-      throw unsettled;
-    }
     return new Outcome(
+        finished,
         arrivals.size(),
-        history.lost(),
-        history.outOfOrder(),
+        history.count(G1_NO_LOSS),
+        history.count(G2_ORDER_PER_KEY),
+        history.count(G5_REPEATS_IN_ORDER),
         history.report().repeats(),
         setup.equals(ORKA) ? history.report().excluded() : null,
         count("ledger"),
@@ -204,11 +211,12 @@ public final class RandomKills implements AutoCloseable {
             .toList());
   }
 
-  /** Saves the history, however the run ended. */
+  /** Saves the history, however the run ended. The events sent are in a file already. */
   @Override
   public void close() throws IOException {
     started.forEach(app -> app.process().destroyForcibly());
     producer.shutdownNow();
+    producer.close();
     admin.close();
     RunHistory.save(jdbc, folder);
   }
@@ -290,13 +298,13 @@ public final class RandomKills implements AutoCloseable {
   }
 
   /** Sends on schedule from this process, and returns the events once Kafka has them all. */
-  private List<Event> sendUntilStopped() throws InterruptedException {
+  private List<Event> sendUntilStopped() throws IOException, InterruptedException {
     var producers =
         new DefaultKafkaProducerFactory<String, PaymentEvent>(
             Map.of("bootstrap.servers", kafka.getBootstrapServers()),
             new StringSerializer(),
             new JacksonJsonSerializer<>());
-    try {
+    try (var log = Files.newBufferedWriter(folder.resolve("sent.txt"))) {
       var generator = new TrafficGenerator(new KafkaTemplate<>(producers), TOPIC);
       var sent = new ArrayList<Event>();
       var sends = new ArrayList<CompletableFuture<?>>();
@@ -308,6 +316,7 @@ public final class RandomKills implements AutoCloseable {
         var event = events.next();
         sends.add(generator.send(event, scheduled));
         sent.add(new Event(event.customer(), event.sequenceNumber()));
+        log.write(sent.getLast() + "\n");
       }
       CompletableFuture.allOf(sends.toArray(CompletableFuture[]::new)).join();
       return sent;

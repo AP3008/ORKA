@@ -4,6 +4,7 @@ import static io.github.ap3008.orka.core.testing.OrderChecker.Guarantee.G1_NO_LO
 
 import io.github.ap3008.orka.core.testing.OrderChecker;
 import io.github.ap3008.orka.core.testing.OrderChecker.Event;
+import io.github.ap3008.orka.core.testing.OrderChecker.Guarantee;
 import io.github.ap3008.orka.core.testing.OrderChecker.Report;
 import io.github.ap3008.orka.core.testing.OrderChecker.Run;
 import java.time.Instant;
@@ -109,18 +110,20 @@ record KillHistory(int events, Report report, long cutShort) {
     return last.getValue();
   }
 
-  int lost() {
-    return (int) report.violations().stream().filter(v -> v.guarantee() == G1_NO_LOSS).count();
+  int count(Guarantee guarantee) {
+    return (int) report.violations().stream().filter(v -> v.guarantee() == guarantee).count();
   }
 
-  /** Every G2 and G5 violation. A lost event can cause some of them too. */
-  int outOfOrder() {
-    return report.violations().size() - lost();
-  }
-
+  /** Out of order counts every G2 and G5 violation. A lost event can cause some of them too. */
   @Override
   public String toString() {
     return "%d events sent, %d lost, %d out of order, %d repeats, %d excluded, %d cut short"
-        .formatted(events, lost(), outOfOrder(), report.repeats(), report.excluded(), cutShort);
+        .formatted(
+            events,
+            count(G1_NO_LOSS),
+            report.violations().size() - count(G1_NO_LOSS),
+            report.repeats(),
+            report.excluded(),
+            cutShort);
   }
 }

@@ -19,7 +19,8 @@ final class KillRuns {
    * Runs everything and writes the report into the same folder as the raw files. The history of
    * each run is next to them, in a folder of its own.
    *
-   * @throws IllegalStateException if E broke its promise. Its files are saved by then.
+   * @throws IllegalStateException if E broke its promise, or if a run never finished. The files of
+   *     that run are saved by then, but no other run starts and there is no report.
    */
   static void run(String size, Path results) throws Exception {
     int kills = Runs.rounds(size, 2, 100, 100);
@@ -27,7 +28,11 @@ final class KillRuns {
     for (var setup : List.of(Setup.E, Setup.D)) {
       var result = run(size, setup, kills, Files.createDirectories(folder.resolve("" + setup)));
       result.write(folder);
-      if (setup == Setup.E && result.outcome().lost() + result.outcome().outOfOrder() > 0) {
+      var outcome = result.outcome();
+      if (!outcome.finished()) {
+        throw new IllegalStateException("Setup " + setup + " never finished all events.");
+      }
+      if (setup == Setup.E && outcome.lost() + outcome.outOfOrder() + outcome.gaps() > 0) {
         throw new IllegalStateException(
             "Setup E lost events or ran them out of order. Inspect the result file.");
       }

@@ -146,12 +146,14 @@ Two instances of the demo app run with `E`, and then with `D`, each with a new K
 - **The seed is always 1**, for both setups. It decides the traffic (20 events/s of 50 customers), which runs fail (1 in 10) and which app is killed after which wait, but not how the two apps interleave.
 - **The handler takes 20 ms before its database write and 20 ms after it.** With a handler of 3 ms, hardly any kill would hit a run in progress. At this traffic, each app has a run in progress a bit less than half of the time.
 - **An event can have its effect more than once.** `repeats` are successful runs of events that had already succeeded. A run that a kill cut short after its database write (`runsCutAfterEffect`) isn't one of them, but its event runs again too. The report always shows both.
-- **`lateRuns`** finished after another app had taken over the partition or lease. They don't count for the other numbers. Triggers on ORKA's tables show who took over what and when. `D` has no such tables, so its `lateRuns` is null and none of its runs is left out.
+- **`outOfOrder`** are events that started before an earlier event of their customer had succeeded. **`gaps`** are successful runs whose next successful run of the same customer skipped an event. For `D`, the second is mostly the first seen from another side.
+- **`lateRuns`** finished after another app had taken over the partition or lease. They don't count as lost, out of order, gaps or repeats. Triggers on ORKA's tables show who took over what and when. `D` doesn't use those tables, so its `lateRuns` is null and none of its runs is left out.
 - **`millisUntilFlowing`** is the time from a kill until, on every partition of the main topic, a living app has finished a run that started after the kill. It is mostly the session timeout, which is 6 s here and 45 s by default in Kafka's clients.
 - **`D` has 8 attempts**, so at 1 failure in 10 it gives up on about one event in 100 million. An event that it loses here was lost in some other way.
+- The settings are under `application`. Unlike in the other scenarios, the connection pool has its default of 10, and the apps log warnings. The events are made up.
 - Only the apps are killed. Kafka and PostgreSQL keep running, on the same machine.
 
-`E.json` and `D.json` have the settings, the counts and one entry for each kill. The folders `E` and `D` next to them have the whole history: every event sent, every run, every takeover and the output of the apps. The job fails if ORKA loses an event or runs one out of order, after saving all of this.
+`E.json` and `D.json` have the settings, the counts and one entry for each kill. The folders `E` and `D` next to them have the whole history: every event sent, every run, every takeover and the output of the apps. If ORKA loses an event or runs one out of order, or if a run never finishes, the job saves the files of that run and fails, without another run or a report. If an app dies by itself, only the history is saved.
 
 ## Choosing the load
 

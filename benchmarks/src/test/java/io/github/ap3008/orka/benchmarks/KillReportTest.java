@@ -24,20 +24,19 @@ class KillReportTest {
 
   @TempDir private Path folder;
   private String commit = "abc";
+  private String consumerThreads = "3";
 
   /** Three kills: 2 runs cut, 1 of them after its effect, and 6, 9.25 and 7 s without traffic. */
   @Test
   void showsEveryMeasureOfBothSetups() throws Exception {
-    write(Setup.E, new Outcome(1_200, 0, 0, 31, 2, 1_200, 30, kills()));
-    write(Setup.D, new Outcome(1_210, 1, 345, 28, null, 1_209, 30, kills()));
+    write(Setup.E, new Outcome(true, 1_200, 0, 0, 0, 31, 2, 1_200, 30, kills()));
+    write(Setup.D, new Outcome(true, 1_210, 1, 345, 120, 28, null, 1_209, 30, kills()));
 
     var report = report();
-    assertContains(report, "| E | 1,200 | **0** | **0** | 31 | 1 | 2 |");
-    assertContains(report, "| D | 1,210 | **1** | **345** | 28 | 1 | not measured |");
+    assertContains(report, "| E | 1,200 | **0** | **0** | **0** | 31 | 1 | 2 |");
+    assertContains(report, "| D | 1,210 | **1** | **345** | **120** | 28 | 1 | not measured |");
     assertContains(report, "| E | 3 | 1 | 2 | 1 | 7 | 9.3 |");
-    assertContains(
-        report,
-        "ORKA (E) lost 0 of 1,200 events and broke the order of a customer’s events 0 times");
+    assertContains(report, "ORKA (E) lost 0 of 1,200 events, ran 0 out of order and left 0 gaps");
     assertContains(report, "trial run on a shared machine, not a headline result");
     assertContains(report, "session timeout is 6 s here and 45 s by default");
   }
@@ -65,30 +64,47 @@ class KillReportTest {
   /** A bad result must be shown, not refused. */
   @Test
   void showsWhatOrkaLost() throws Exception {
-    write(Setup.E, new Outcome(1_200, 3, 4, 0, 0, 1_197, 30, kills()));
-    write(Setup.D, new Outcome(1_210, 0, 0, 0, null, 1_210, 30, kills()));
+    write(Setup.E, new Outcome(true, 1_200, 3, 4, 5, 0, 0, 1_197, 30, kills()));
+    write(Setup.D, new Outcome(true, 1_210, 0, 0, 0, 0, null, 1_210, 30, kills()));
 
-    assertContains(
-        report(),
-        "ORKA (E) lost 3 of 1,200 events and broke the order of a customer’s events 4 times");
+    assertContains(report(), "ORKA (E) lost 3 of 1,200 events, ran 4 out of order and left 5 gaps");
   }
 
   @Test
   void showsWhenTrafficNeverCameBack() throws Exception {
     var kills = List.of(new Kill("app-1", START, 0, 0, null));
-    write(Setup.E, new Outcome(10, 0, 0, 0, 0, 10, 30, kills));
-    write(Setup.D, new Outcome(10, 0, 0, 0, null, 10, 30, kills));
+    write(Setup.E, new Outcome(true, 10, 0, 0, 0, 0, 0, 10, 30, kills));
+    write(Setup.D, new Outcome(true, 10, 0, 0, 0, 0, null, 10, 30, kills));
 
     assertContains(report(), "| E | 1 | 0 | 0 | 0 | not finished | not finished |");
   }
 
   @Test
   void refusesRunsThatDoNotBelongTogether() throws Exception {
-    write(Setup.E, new Outcome(10, 0, 0, 0, 0, 10, 30, kills()));
+    write(Setup.E, new Outcome(true, 10, 0, 0, 0, 0, 0, 10, 30, kills()));
     assertThrows(IllegalArgumentException.class, this::report);
 
     commit = "def";
-    write(Setup.D, new Outcome(10, 0, 0, 0, null, 10, 30, kills()));
+    write(Setup.D, new Outcome(true, 10, 0, 0, 0, 0, null, 10, 30, kills()));
+    assertThrows(IllegalArgumentException.class, this::report);
+  }
+
+  /** Its unfinished events would pass as lost. */
+  @Test
+  void refusesARunThatNeverFinished() throws Exception {
+    write(Setup.E, new Outcome(true, 10, 0, 0, 0, 0, 0, 10, 30, kills()));
+    write(Setup.D, new Outcome(false, 10, 1, 0, 0, 0, null, 9, 30, kills()));
+
+    assertThrows(IllegalArgumentException.class, this::report);
+  }
+
+  /** Otherwise D could look worse than it is. */
+  @Test
+  void refusesRunsWithDifferentSettings() throws Exception {
+    write(Setup.E, new Outcome(true, 10, 0, 0, 0, 0, 0, 10, 30, kills()));
+    consumerThreads = "1";
+    write(Setup.D, new Outcome(true, 10, 0, 0, 0, 0, null, 10, 30, kills()));
+
     assertThrows(IllegalArgumentException.class, this::report);
   }
 
@@ -109,8 +125,8 @@ class KillReportTest {
   }
 
   private void writeBoth() throws Exception {
-    write(Setup.E, new Outcome(1_200, 0, 0, 31, 0, 1_200, 30, kills()));
-    write(Setup.D, new Outcome(1_210, 0, 345, 28, null, 1_210, 30, kills()));
+    write(Setup.E, new Outcome(true, 1_200, 0, 0, 0, 31, 0, 1_200, 30, kills()));
+    write(Setup.D, new Outcome(true, 1_210, 0, 345, 120, 28, null, 1_210, 30, kills()));
   }
 
   private void write(Setup setup, Outcome outcome) throws Exception {
@@ -126,9 +142,10 @@ class KillReportTest {
             5_000,
             Map.of(
                 "spring.kafka.consumer.properties[session.timeout.ms]", "6000",
-                "spring.kafka.listener.concurrency", "3",
+                "spring.kafka.listener.concurrency", consumerThreads,
                 "kills.work-millis", "20",
-                "demo.partitions", "6"),
+                "demo.partitions", "6",
+                "demo.setup", setup.demoSetup),
             Map.of(),
             outcome)
         .write(folder);

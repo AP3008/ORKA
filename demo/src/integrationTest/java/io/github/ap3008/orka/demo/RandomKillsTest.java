@@ -1,6 +1,7 @@
 package io.github.ap3008.orka.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,8 +44,10 @@ class RandomKillsTest {
       try (var kills = new RandomKills("orka", plan, kafka, postgres, REPORTS)) {
         var outcome = kills.run(Integer.parseInt(System.getProperty("orka.random.kills")));
 
+        assertTrue(outcome.finished());
         assertEquals(0, outcome.lost());
         assertEquals(0, outcome.outOfOrder());
+        assertEquals(0, outcome.gaps());
         assertEquals(outcome.sent(), outcome.ledgerRows());
       }
     }
