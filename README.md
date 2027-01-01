@@ -49,6 +49,10 @@ docker compose up -d --wait
 
 Stop them and delete their data with `docker compose down -v`.
 
+## Use it in an app
+
+[`sample/`](sample/README.md) is a small app that uses ORKA as a published library. Three commands run it.
+
 ## License
 
 [Apache 2.0](LICENSE)
