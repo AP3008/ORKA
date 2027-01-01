@@ -32,8 +32,8 @@ class LimitReportTest {
     var sentence = sentence();
     assertTrue(
         sentence.startsWith(
-            "**From 100 failing customers of 10,000 on, ORKA no longer helped. The failing customers"
-                + " are those from rank 100 by traffic, not any customers: the busiest customer alone"
+            "**From 100 failing customers of 10,000 on, ORKA no longer helped; this is only true for"
+                + " failing customers from rank 100 by traffic on, because the busiest customer alone"
                 + " already [reaches ORKA’s hold limit]("),
         sentence);
     assertTrue(sentence.contains("https://github.com/AP3008/ORKA/actions/runs/52919009341"));
@@ -48,8 +48,8 @@ class LimitReportTest {
         sentence()
             .startsWith(
                 "**ORKA helped with every number of failing customers up to 1,000 of 10,000, so the"
-                    + " point where it no longer helps wasn’t reached. The failing customers are"
-                    + " those from rank 100"));
+                    + " point where it no longer helps wasn’t reached; this is only true for"
+                    + " failing customers from rank 100"));
   }
 
   /** The first number counts, even if a later one looks better again. */
@@ -64,7 +64,7 @@ class LimitReportTest {
         sentence()
             .startsWith(
                 "**From 10 failing customers of 10,000 on, ORKA no longer helped, although it did"
-                    + " again at 100."));
+                    + " again at 100;"));
   }
 
   /** C drops events and D runs them out of order, so their low delays aren't the measure. */
@@ -99,6 +99,25 @@ class LimitReportTest {
     var report = report();
     assertTrue(report.contains("**From 1 failing customer of 10,000 on, ORKA no longer"), report);
     assertTrue(report.contains("| 1 | 10% | not finished"), report);
+  }
+
+  /** If nobody finished, ORKA isn't worse. Nobody knows. */
+  @Test
+  void isUndecidedIfNoSetupFinished() throws Exception {
+    runsWith(1, 100);
+    var unfinished =
+        new Group(new Counts(900, 800, 0, 100, 0, 0, 0), new Delays(1L, 1L, 1L, "unused"));
+    for (var setup : LimitRuns.SETUPS) {
+      write(setup, 1_000, unfinished, null);
+    }
+
+    var report = report();
+    assertTrue(
+        report.contains(
+            "up to 1 of 10,000, so the point where it no longer helps wasn’t reached, and it can’t be"
+                + " said for 1,000, where"),
+        report);
+    assertTrue(report.contains("| can’t be said |"), report);
   }
 
   @Test
@@ -207,7 +226,7 @@ class LimitReportTest {
     var report = report();
     assertTrue(report.contains("trial run on a shared machine, not a headline result"), report);
     assertTrue(report.contains("instant failures"), report);
-    assertTrue(report.contains("one failed run on the consumer thread"), report);
+    assertTrue(report.contains("at least one failed run on the consumer thread"), report);
     assertFalse(report.contains("1 rounds"), report);
   }
 }

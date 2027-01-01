@@ -14,7 +14,8 @@ import org.slf4j.LoggerFactory;
  * fallback. Nothing is written anywhere, so it costs next to nothing, and only while ORKA stops.
  *
  * <p>ORKA's own exception is the cause only if the partition is at its hold limit. In every other
- * fallback, what failed is named.
+ * fallback, what failed is named. Only the first reason of a fallback is logged, so one that meets
+ * the limit later counts as another.
  */
 final class FallbackLog extends AppenderBase<ILoggingEvent> {
 

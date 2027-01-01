@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** The report of B5: from how many failing customers ORKA (E) no longer helps. */
 final class LimitReport {
@@ -37,6 +38,11 @@ final class LimitReport {
       return ofE() < rows.get(best()).p99OfAll().median();
     }
 
+    /** Too many healthy events didn't finish in any of the three setups. */
+    boolean undecided() {
+      return Double.isInfinite(ofE()) && Double.isInfinite(rows.get(best()).p99OfAll().median());
+    }
+
     /** The failing customers' share of all measured events. It is the same in every run. */
     double failingPercent() {
       var run = rows.get(Setup.E).runs().getFirst();
@@ -59,11 +65,11 @@ final class LimitReport {
                 """
                 # Where ORKA stops helping (B5) — %s — %s
 
-                **%s The failing customers are those from rank %d by traffic, not any customers: the busiest customer alone already [reaches ORKA’s hold limit](%s), and then ORKA is worse than both of Spring’s blocking retries.**
+                **%s; this is only true for failing customers from rank %d by traffic on, because the busiest customer alone already [reaches ORKA’s hold limit](%s), and then ORKA is worse than both of Spring’s blocking retries.**
 
                 “Helps” means: the median p99 delay of the healthy customers is lower with ORKA than with the better of `B-growing` and `B-fixed`, compared before rounding. Those two are the Spring setups that lose no event and run none out of order. `C` drops events and `D` runs them out of order, so they are shown below but don’t count here, however low their delays are. Events that didn’t finish count as the slowest.
 
-                Commit `%s`, %s. Runs per setup and number of failing customers: %d. Median [smallest–largest]. Ranges that overlap don’t establish a difference.
+                Commit `%s`, %s. Runs per setup and number of failing customers: %d (a trial has 2, because 3 might not fit into one job). Median [smallest–largest]. Ranges that overlap don’t establish a difference.
 
                 | Failing customers | Their share of all events | p99 with ORKA (ms) | p99 with the better blocking retry (ms) | ORKA helps |
                 |---|---|---|---|---|
@@ -87,12 +93,12 @@ final class LimitReport {
               point.rows().get(Setup.E).p99OfAll(),
               best.number(best.median()),
               point.best(),
-              point.helped() ? "yes" : "no"));
+              point.undecided() ? "can’t be said" : point.helped() ? "yes" : "no"));
     }
     text.append(
         """
 
-        **Every newly failing customer costs one failed run on the consumer thread, also with ORKA.** Until that run ends, every customer of the partition waits.\
+        **Every newly failing customer costs at least one failed run on the consumer thread, also with ORKA.** Until that run ends, every customer of the partition waits. At the hold limit, the run is repeated every second until there is room.\
         """);
     if (first.settings().failureDelaySeconds() > 0) {
       int customers = points.getLast().customers();
@@ -100,7 +106,7 @@ final class LimitReport {
       text.append(
           String.format(
               Locale.ROOT,
-              " Here, %,d failing customer%s on %d consumer threads add up to about %s s for each thread.",
+              " Here, %,d failing customer%s on %d consumer threads add up to at least about %s s for each thread, if all of them fail.",
               customers,
               customers == 1 ? "" : "s",
               threads,
@@ -123,7 +129,7 @@ final class LimitReport {
         """
 
         - Delays are those of the healthy customers. Dropped, out of order, unfinished and repeats are per million measured events of both groups. Dropped and unfinished events have no delay in the tables above.
-        - A partition stops when an event needs holding and the partition is at its limit. It goes on once there is room for that event, and the next one can stop it again. ORKA logs every stop, and the runs count those lines, so none is missed.
+        - A partition stops when an event needs holding and the partition is at its limit. It goes on once there is room for that event, and the next one can stop it again. The runs count the line that ORKA logs at the start of every stop. It names only the first reason, so a stop that began for another reason and then met the limit is counted under the other reason.
         """);
     Files.writeString(
         folder.resolve("report.md"),
@@ -131,29 +137,48 @@ final class LimitReport {
             Report.promises(results.stream().filter(run -> run.setup() == Setup.E).toList())));
   }
 
-  /** The first number counts, also if ORKA helps again with a larger one. */
+  /**
+   * The first number counts, also if ORKA helps again with a larger one. It has no full stop,
+   * because the sentence goes on with the customers it is true for.
+   */
   private static String verdict(int customers, List<Point> points) {
-    var notHelped = points.stream().filter(point -> !point.helped()).findFirst();
+    var decided = points.stream().filter(point -> !point.undecided()).toList();
+    var undecided = numbers(points.stream().filter(Point::undecided));
+    if (decided.isEmpty()) {
+      return "These runs can’t say from how many failing customers on ORKA no longer helps, because too many healthy events didn’t finish in any setup";
+    }
+    var rest =
+        undecided.isEmpty()
+            ? ""
+            : ", and it can’t be said for "
+                + undecided
+                + ", where too many healthy events didn’t finish in any setup";
+    var notHelped = decided.stream().filter(point -> !point.helped()).findFirst();
     if (notHelped.isEmpty()) {
       return String.format(
-          Locale.ROOT,
-          "ORKA helped with every number of failing customers up to %,d of %,d, so the point where it no longer helps wasn’t reached.",
-          points.getLast().customers(),
-          customers);
+              Locale.ROOT,
+              "ORKA helped with every number of failing customers up to %,d of %,d, so the point where it no longer helps wasn’t reached",
+              decided.getLast().customers(),
+              customers)
+          + rest;
     }
     int from = notHelped.get().customers();
     var again =
-        points.stream()
-            .filter(point -> point.customers() > from && point.helped())
-            .map(point -> String.format(Locale.ROOT, "%,d", point.customers()))
-            .collect(Collectors.joining(" and "));
+        numbers(decided.stream().filter(point -> point.customers() > from && point.helped()));
     return String.format(
-        Locale.ROOT,
-        "From %,d failing customer%s of %,d on, ORKA no longer helped%s.",
-        from,
-        from == 1 ? "" : "s",
-        customers,
-        again.isEmpty() ? "" : ", although it did again at " + again);
+            Locale.ROOT,
+            "From %,d failing customer%s of %,d on, ORKA no longer helped%s",
+            from,
+            from == 1 ? "" : "s",
+            customers,
+            again.isEmpty() ? "" : ", although it did again at " + again)
+        + rest;
+  }
+
+  private static String numbers(Stream<Point> points) {
+    return points
+        .map(point -> String.format(Locale.ROOT, "%,d", point.customers()))
+        .collect(Collectors.joining(" and "));
   }
 
   private static String limit(int partitions, List<Outcome> runs) {

@@ -96,6 +96,16 @@ final class RecoveryReport {
                 .map(millis -> " These times are at most " + millis + " ms too long.")
                 .orElse(""),
             first.outcome().holds().maxHeldPerPartition()));
+    long stops =
+        results.stream()
+            .map(result -> result.outcome().holds().fallbacks())
+            .mapToLong(fallbacks -> fallbacks.atLimit() + fallbacks.others())
+            .sum();
+    text.append(
+        stops == 0
+            ? "- No partition stopped, so this is the recovery alone.\n"
+            : "- **Partitions stopped %d times, so this isn’t the recovery alone.**\n"
+                .formatted(stops));
     Files.writeString(folder.resolve("report.md"), text.append(Report.promises(results)));
   }
 

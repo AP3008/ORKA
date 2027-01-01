@@ -18,6 +18,7 @@ class RecoveryReportTest {
   @TempDir private Path folder;
   private int runs;
   private long outOfOrder;
+  private FallbackLog.Summary fallbacks = new FallbackLog.Summary(0, 0, 0);
 
   @Test
   void showsTheMedianRecoveryOfEachShapeAndSize() throws Exception {
@@ -52,6 +53,17 @@ class RecoveryReportTest {
     var report = report();
     assertTrue(report.contains("**not finished [not finished–not finished]**"), report);
     assertTrue(report.contains("The traffic ended before the last hold was lifted in 1 of 1 runs"));
+  }
+
+  /** Otherwise the fallback would pass as recovery. */
+  @Test
+  void saysWhenPartitionsStopped() throws Exception {
+    write(1, 1_000, 1_000, 0, 1_000L, false);
+    assertTrue(report().contains("- No partition stopped"));
+
+    fallbacks = new FallbackLog.Summary(3, 1, 1);
+    write(1, 1_000, 1_000, 0, 1_000L, false);
+    assertTrue(report().contains("**Partitions stopped 4 times"));
   }
 
   @Test
@@ -92,7 +104,7 @@ class RecoveryReportTest {
             recoveryMillis,
             recoveryMillis == null ? null : 25L,
             trafficEnded);
-    var holds = new HoldSamples.Summary(50_000, (int) held, 0, 0, 0, null, recovery);
+    var holds = new HoldSamples.Summary(50_000, (int) held, 0, 0, 0, fallbacks, recovery);
     var none = new Counts(0, 0, 0, 0, 0, 0, 0);
     var healthy = new Group(new Counts(10, 10, 0, 0, 0, 0, 0), group.delayMicros());
     new Result(
