@@ -134,13 +134,13 @@ class FrozenInstanceTest {
   /** G5. The old owner's run fails after another owner has finished the customer's events. */
   @Test
   void g5FrozenOwnerStoresNothing() throws Exception {
-    wakeTooLate("owner", false);
+    wakeTooLate(false);
   }
 
   /** G5. The old worker's run succeeds after another worker has finished the customer's events. */
   @Test
   void g5FrozenWorkersResultIsThrownAway() throws Exception {
-    wakeTooLate("worker", true);
+    wakeTooLate(true);
 
     assertEquals(
         List.of(true),
@@ -154,7 +154,8 @@ class FrozenInstanceTest {
    * While the old app is frozen, the new one goes on to Sam's third event, and keeps its lease
    * until the old one has woken up. So a late result has a hold that it could damage.
    */
-  private void wakeTooLate(String role, boolean worker) throws Exception {
+  private void wakeTooLate(boolean worker) throws Exception {
+    var role = worker ? "worker" : "owner";
     create("frozen-" + role);
     block(OLD, worker);
     var old = launch(OLD);
@@ -162,6 +163,9 @@ class FrozenInstanceTest {
     send("priya", 1);
     send("sam", 2);
     awaitRun(OLD, 1, worker);
+    if (worker) {
+      awaitWhileAlive(() -> savedProgress().getLast() == 3);
+    }
     signal(old, "STOP");
     await().atMost(Duration.ofSeconds(10)).until(() -> state(old).startsWith("T"));
     assertEquals(1, unfinishedRuns(OLD, 1, worker));
@@ -191,7 +195,7 @@ class FrozenInstanceTest {
     awaitWhileAlive(() -> count("orka.held_key") == 0);
     kill(other);
     awaitMembers(1);
-    assertEquals(List.of(), changesSince(woken));
+    assertEquals(List.of(), oldAppsChangesSince(woken));
     assertEquals(progress, savedProgress());
 
     send("sam", 4);
@@ -200,13 +204,16 @@ class FrozenInstanceTest {
         count("ledger") == sent.size()
             && count("orka.held_key") == 0
             && savedProgress().getLast() == sent.size());
-    assertEquals("UPDATE partition_claim", changesSince(woken).getFirst());
-    assertTrue(changesSince(woken).contains("INSERT held_event"));
+    assertEquals("UPDATE partition_claim", oldAppsChangesSince(woken).getFirst());
+    assertTrue(oldAppsChangesSince(woken).contains("INSERT held_event"));
     assertEquals(
         1,
         count("runs where sequence_number = 4 and worker and succeeded and app = '" + OLD + "'"));
     kill(old);
+    checkOnlyTheFrozenRunWasLate(role, worker, woken);
+  }
 
+  private void checkOnlyTheFrozenRunWasLate(String role, boolean worker, long woken) {
     var runs = RunHistory.runs(jdbc);
     var claims = RunHistory.claims(jdbc);
     var history = KillHistory.judge(sent, runs, claims);
@@ -325,7 +332,7 @@ class FrozenInstanceTest {
         .until(condition);
   }
 
-  private List<String> changesSince(long step) {
+  private List<String> oldAppsChangesSince(long step) {
     return jdbc.queryForList(
         "select operation || ' ' || changed from changes where app = ? and step > ? order by step",
         String.class,
@@ -374,7 +381,7 @@ class FrozenInstanceTest {
     return new String(bytes, UTF_8);
   }
 
-  private int count(String table) {
-    return jdbc.queryForObject("select count(*) from " + table, Integer.class);
+  private int count(String from) {
+    return jdbc.queryForObject("select count(*) from " + from, Integer.class);
   }
 }
