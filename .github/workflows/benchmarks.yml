@@ -5,10 +5,10 @@ on:
     inputs:
       scenario:
         type: choice
-        options: [B1-B2, B3, B4, B5, B6]
+        options: [B1-B2, B3, B4, B5, B6, server]
         required: true
       size:
-        description: B3 to B6 only
+        description: Not for server, which is always smoke
         type: choice
         options: [trial, smoke]
         required: true
@@ -32,6 +32,7 @@ concurrency:
 
 jobs:
   comparison:
+    if: inputs.scenario != 'server'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -52,9 +53,8 @@ jobs:
         run: |
           case "$SCENARIO" in
             B1-B2)
-              read -ra setups <<< "$SETUPS"
-              bash benchmarks/compare.sh trial "$FAILURE" "${setups[@]}"
-              sed '/^!\[/d' benchmarks/results/comparison/report.md >> "$GITHUB_STEP_SUMMARY"
+              ./gradlew -q :benchmarks:run --args="$SIZE B1-B2 failureDelaySeconds=$FAILURE $SETUPS"
+              sed '/^!\[/d' benchmarks/results/*-B1-B2/report.md >> "$GITHUB_STEP_SUMMARY"
               ;;
             B3|B4|B6)
               ./gradlew -q :benchmarks:run --args="$SIZE $SCENARIO"
@@ -71,4 +71,96 @@ jobs:
         with:
           name: ${{ inputs.scenario == 'B1-B2' && format('comparison-{0}', inputs.failure) || inputs.scenario == 'B5' && format('B5-{0}-{1}', inputs.size, inputs.failure) || format('{0}-{1}', inputs.scenario, inputs.size) }}
           path: benchmarks/results/
+          if-no-files-found: error
+
+  server:
+    if: inputs.scenario == 'server'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      SERVER_HOME: /opt/orka-benchmarks
+      CLONE: /opt/orka-benchmarks/${{ github.sha }}
+      RESULTS: /opt/orka-benchmarks/${{ github.sha }}/benchmarks/results/all-smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install twice on a plain Ubuntu, the second time without any change
+        run: |
+          docker run --rm -v "$PWD/benchmarks/server.sh:/server.sh:ro" ubuntu:24.04 bash -euc '
+            bash /server.sh install
+            git --version && docker --version && javac -version
+            dpkg -l > /first
+            bash /server.sh install | tee /second-output
+            dpkg -l | cmp - /first
+            test ! -s /second-output'
+      - name: Refuse full on 4 CPUs, and smoke beside another container
+        run: |
+          bash benchmarks/server.sh "$GITHUB_SHA" full 2>&1 | tee refused.txt && exit 1
+          grep "Refused: full needs at least 8 CPUs" refused.txt
+          other=$(docker run -d ubuntu:24.04 sleep 600)
+          bash benchmarks/server.sh "$GITHUB_SHA" smoke 2>&1 | tee refused.txt && exit 1
+          grep "Refused: other containers are running" refused.txt
+          docker rm -f "$other"
+          test ! -e "$SERVER_HOME"
+      - name: Start, hang up, and kill the script in the middle of a run
+        run: |
+          setsid bash benchmarks/server.sh "$GITHUB_SHA" smoke > first.txt 2>&1 &
+          timeout 900 bash -c 'until grep "B1-B2-0/004" first.txt; do sleep 1; done'
+          watching='^(sudo .*)?bash benchmarks/server.sh|^tail -n .1 -f'
+          sudo pkill -HUP -f "$watching"
+          timeout 30 bash -c 'while pgrep -af "$0"; do sleep 1; done' "$watching"
+          systemctl is-active orka-benchmarks
+          timeout 120 bash -c 'until docker ps | grep postgres; do sleep 1; done'
+          sudo systemctl kill --kill-whom=main --signal=SIGKILL orka-benchmarks
+          timeout 120 bash -c 'until [[ $(systemctl show -P ActiveState orka-benchmarks) == failed ]]; do sleep 1; done'
+          test -z "$(docker ps -aq)"
+          if pgrep -a java; then exit 1; fi
+          cd "$RESULTS"
+          find . -name "*.json" -not -path "./unfinished/*" | sort | xargs sha256sum | tee "$GITHUB_WORKSPACE/done-before.txt"
+          test "$(wc -l < "$GITHUB_WORKSPACE/done-before.txt")" -eq 3
+      - name: Refuse a changed file in the clone
+        run: |
+          sudo touch "$CLONE/changed"
+          bash benchmarks/server.sh "$GITHUB_SHA" smoke 2>&1 | tee refused.txt && exit 1
+          grep "has changed files" refused.txt
+          sudo rm "${CLONE:?}/changed"
+      - name: Start again and finish
+        run: bash benchmarks/server.sh "$GITHUB_SHA" smoke
+      - name: No finished run was done twice
+        run: |
+          (cd "$RESULTS" && sha256sum -c "$GITHUB_WORKSPACE/done-before.txt")
+          grep -oE "^20[^ ]+Z [^ ]+, [0-9]+ of" "$RESULTS/log.txt" | cut -d" " -f2 | sort | uniq -c | tee starts.txt
+          test "$(awk '$1 > 1' starts.txt | wc -l)" -eq 1
+          grep "2 B1-B2-0/004" starts.txt
+          test "$(wc -l < starts.txt)" -eq "$(grep -oE '[0-9]+ runs in total' "$RESULTS/log.txt" | head -n 1 | cut -d" " -f1)"
+          grep "runs in total" "$RESULTS/log.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -z "$(docker ps -aq)"
+      - name: Write every report again from the archive
+        run: |
+          mkdir -p benchmarks/results unpacked
+          tar -xzf "$SERVER_HOME"/orka-benchmarks-*-smoke.tar.gz -C benchmarks/results
+          cp -r benchmarks/results/all-smoke unpacked/
+          find benchmarks/results -name "report.*" -print -delete
+          export JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64
+          for folder in B1-B2-0 B1-B2-1 B3 B4 B5-0 B5-1 B6; do
+            scenario=${folder%-[01]}
+            ./gradlew -q :benchmarks:run --args="report ${scenario/B1-B2/} results/all-smoke/$folder"
+          done
+          diff -r unpacked/all-smoke benchmarks/results/all-smoke
+      - name: The archive doesn't name the machine
+        run: |
+          address=$(ip route get 1.1.1.1 | grep -oP 'src \K\S+')
+          if grep -rlF -e "$(hostname)" -e "$address" unpacked; then exit 1; fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-smoke
+          path: |
+            /opt/orka-benchmarks/*.tar.gz
+            /opt/orka-benchmarks/log.txt
+            first.txt
           if-no-files-found: error

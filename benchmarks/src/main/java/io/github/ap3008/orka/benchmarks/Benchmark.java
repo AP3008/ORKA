@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Runs one benchmark and writes one result file, or runs all of B3, B4, B5 or B6, or writes a
+ * Runs one benchmark and writes one result file, or runs all of one or every scenario, or writes a
  * report. {@code benchmarks/README.md} shows how.
  */
 public final class Benchmark {
@@ -20,7 +20,8 @@ public final class Benchmark {
       Map.of("failureSeconds", "0", "failingCustomers", "0");
 
   private static final String USAGE =
-      "Use: <size> B3|B4|B6, or <size> B5 [failureDelaySeconds=1], or report [B3|B4|B5|B6] <folder>, or"
+      "Use: <size> all|B3|B4|B6, or <size> B5 [failureDelaySeconds=1], or"
+          + " <size> B1-B2 failureDelaySeconds=0|1 <setup> ..., or report [B3|B4|B5|B6] <folder>, or"
           + " [find-maximum|catch-up|steady|event-costs]"
           + " <size> <setup> [maximum=<file>] [folder=<folder>] [<setting>=<number> ...]";
 
@@ -46,26 +47,7 @@ public final class Benchmark {
       }
       return;
     }
-    if (args.length == 2 && args[1].equals("B3")) {
-      CostRuns.run(args[0], RESULTS);
-      return;
-    }
-    if (args.length == 2 && args[1].equals("B4")) {
-      RecoveryRuns.run(args[0], RESULTS);
-      return;
-    }
-    if (args.length == 2 && args[1].equals("B6")) {
-      KillRuns.run(args[0], RESULTS);
-      return;
-    }
-    if ((args.length == 2 || args.length == 3) && args[1].equals("B5")) {
-      int failureDelaySeconds =
-          switch (args.length == 2 ? "failureDelaySeconds=0" : args[2]) {
-            case "failureDelaySeconds=0" -> 0;
-            case "failureDelaySeconds=1" -> 1;
-            default -> throw new IllegalArgumentException(USAGE);
-          };
-      LimitRuns.run(args[0], failureDelaySeconds, RESULTS);
+    if (args.length >= 2 && runScenario(args[0], args[1], List.of(args).subList(2, args.length))) {
       return;
     }
     var words = new ArrayList<>(List.of(args));
@@ -158,6 +140,63 @@ public final class Benchmark {
     if (mode.comparesCost()) {
       CostReport.check(run.outcome());
     }
+  }
+
+  /** Returns false if this isn't the name of a scenario. */
+  private static boolean runScenario(String size, String name, List<String> rest) throws Exception {
+    switch (name) {
+      case "all" -> {
+        requireNothingElse(rest);
+        Runs.runAll(size, RESULTS);
+      }
+      case "B1-B2" -> {
+        int delay = failureDelaySeconds(rest);
+        var setups = rest.stream().skip(1).map(Setup::of).toList();
+        Runs.runOne(size, name, RESULTS, it -> ComparisonRuns.of(it, size, delay, setups));
+      }
+      case "B3" -> {
+        requireNothingElse(rest);
+        Runs.runOne(size, name, RESULTS, it -> CostRuns.of(it, size));
+      }
+      case "B4" -> {
+        requireNothingElse(rest);
+        Runs.runOne(size, name, RESULTS, it -> RecoveryRuns.of(it, size));
+      }
+      case "B5" -> {
+        requireNothingElse(rest.stream().skip(1).toList());
+        int delay = failureDelaySeconds(rest);
+        Runs.runOne(size, name, RESULTS, it -> LimitRuns.of(it, size, delay));
+      }
+      case "B6" -> KillRuns.run(size, folder(rest));
+      default -> {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static void requireNothingElse(List<String> rest) {
+    if (!rest.isEmpty()) {
+      throw new IllegalArgumentException(USAGE);
+    }
+  }
+
+  private static int failureDelaySeconds(List<String> rest) {
+    return switch (rest.isEmpty() ? "failureDelaySeconds=0" : rest.getFirst()) {
+      case "failureDelaySeconds=0" -> 0;
+      case "failureDelaySeconds=1" -> 1;
+      default -> throw new IllegalArgumentException(USAGE);
+    };
+  }
+
+  private static Path folder(List<String> rest) {
+    if (rest.isEmpty()) {
+      return RESULTS;
+    }
+    if (rest.size() > 1 || !rest.getFirst().startsWith("folder=")) {
+      throw new IllegalArgumentException(USAGE);
+    }
+    return Path.of(rest.getFirst().substring("folder=".length()));
   }
 
   /**

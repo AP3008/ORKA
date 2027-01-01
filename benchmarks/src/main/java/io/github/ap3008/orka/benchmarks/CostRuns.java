@@ -1,6 +1,6 @@
 package io.github.ap3008.orka.benchmarks;
 
-import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -11,21 +11,17 @@ final class CostRuns {
 
   private CostRuns() {}
 
-  /** Runs everything and writes the report into the same folder as the raw files. */
-  static void run(String size, Path results) throws Exception {
-    int pairs = Runs.rounds(size, 2, 6, 10);
-    var runs = new Runs(size, "B3", results);
-    runs.findLoad();
-    for (int i = 0; i < pairs; i++) {
+  static Scenario of(String folder, String size) {
+    var runs = new ArrayList<Run>();
+    for (int i = 0; i < Scenario.rounds(size, 2, 6, 10); i++) {
       for (var mode : List.of(Mode.CATCH_UP, Mode.STEADY)) {
         for (var setup : pair(i)) {
-          runs.start(List.of(mode.word, size, setup.toString()));
+          runs.add(Run.of(mode, size, setup, List.of()));
         }
       }
     }
-    runs.startWithoutLoad(List.of(Mode.EVENT_COSTS.word, size, "E"));
-    CostReport.write(runs.folder);
-    System.out.println("Wrote benchmarks/" + runs.folder.resolve("report.md"));
+    runs.add(Run.of(Mode.EVENT_COSTS, size, Setup.E, List.of()));
+    return new Scenario(folder, runs, CostReport::write);
   }
 
   /** A, E, then E, A, and so on. So a drift of the machine doesn't always hit the same setup. */

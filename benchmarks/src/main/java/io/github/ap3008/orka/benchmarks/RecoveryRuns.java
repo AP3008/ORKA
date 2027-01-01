@@ -1,6 +1,5 @@
 package io.github.ap3008.orka.benchmarks;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,20 +8,14 @@ final class RecoveryRuns {
 
   private RecoveryRuns() {}
 
-  /** Runs everything and writes the report into the same folder as the raw files. */
-  static void run(String size, Path results) throws Exception {
-    int rounds = Runs.rounds(size, 1, 3, 5);
-    var runs = new Runs(size, "B4", results);
-    runs.findLoad();
-    for (int i = 0; i < rounds; i++) {
+  static Scenario of(String folder, String size) {
+    var runs = new ArrayList<Run>();
+    for (int i = 0; i < Scenario.rounds(size, 1, 3, 5); i++) {
       for (var changes : changes(size)) {
-        var arguments = new ArrayList<>(List.of(size, "E"));
-        arguments.addAll(changes);
-        runs.start(arguments);
+        runs.add(Run.of(Mode.COMPARISON, size, Setup.E, changes));
       }
     }
-    RecoveryReport.write(runs.folder);
-    System.out.println("Wrote benchmarks/" + runs.folder.resolve("report.md"));
+    return new Scenario(folder, runs, RecoveryReport::write);
   }
 
   /**

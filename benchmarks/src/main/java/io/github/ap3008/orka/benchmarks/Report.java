@@ -18,7 +18,7 @@ import tools.jackson.databind.node.IntNode;
 import tools.jackson.databind.node.ObjectNode;
 
 final class Report {
-  private static final List<Integer> RANKS = List.of(1, 100);
+  static final List<Integer> RANKS = List.of(1, 100);
 
   /** For the lines of {@link Row#markdown}. */
   static final String TABLE_HEAD =
@@ -107,11 +107,15 @@ final class Report {
     var first = results.getFirst();
     var rows = rows(results);
     var title = label(first);
+    var half = first.halfOfMaximum();
     var load =
         first.settings().eventsPerSecond()
-            + " events/s (50% of A’s maximum of "
-            + first.halfOfMaximum().maximumEventsPerSecond()
-            + " events/s found in the same job, rounded down).";
+            + " events/s"
+            + (half == null
+                ? "."
+                : " (50% of A’s maximum of "
+                    + half.maximumEventsPerSecond()
+                    + " events/s found in the same job, rounded down).");
     title += " — " + failures(first);
     Files.writeString(folder.resolve("report.md"), markdown(title, load, first, rows));
     Files.writeString(folder.resolve("report.svg"), chart(title + " — " + load, rows));
@@ -213,10 +217,8 @@ final class Report {
           || !result.size().equals(first.size())
           || !settings.equals(expected)
           || !RANKS.contains(rank)
-          || result.halfOfMaximum() == null
-          || !result.halfOfMaximum().equals(first.halfOfMaximum())
-          || result.halfOfMaximum().eventsPerSecond() != settings.eventsPerSecond()
-          || result.halfOfMaximum().maximumEventsPerSecond() / 2 != settings.eventsPerSecond()
+          || !Objects.equals(result.halfOfMaximum(), first.halfOfMaximum())
+          || !hasLoadOf(result.halfOfMaximum(), result)
           || (settings.failureDelaySeconds() != 0 && settings.failureDelaySeconds() != 1)
           || result.outcome() == null) {
         throw new IllegalArgumentException(
@@ -244,6 +246,14 @@ final class Report {
       }
     }
     return rows;
+  }
+
+  /** A smoke run has no search. */
+  private static boolean hasLoadOf(HalfOfMaximum half, Result result) {
+    int load = result.settings().eventsPerSecond();
+    return half == null
+        ? result.size().equals("smoke")
+        : half.eventsPerSecond() == load && half.maximumEventsPerSecond() / 2 == load;
   }
 
   private static String markdown(String title, String load, Result first, List<Row> rows) {

@@ -23,8 +23,8 @@ final class KillRuns {
    *     that run are saved by then, but no other run starts and there is no report.
    */
   static void run(String size, Path results) throws Exception {
-    int kills = Runs.rounds(size, 2, 100, 100);
-    var folder = new Runs(size, "B6", results).folder;
+    int kills = Scenario.rounds(size, 2, 100, 100);
+    var folder = Runs.newFolder(size, "B6", results);
     for (var setup : List.of(Setup.E, Setup.D)) {
       var result = run(size, setup, kills, Files.createDirectories(folder.resolve("" + setup)));
       result.write(folder);
