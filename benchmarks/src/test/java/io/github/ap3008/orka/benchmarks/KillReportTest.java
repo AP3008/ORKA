@@ -35,7 +35,9 @@ class KillReportTest {
     assertContains(report, "| E | 1,200 | **0** | **0** | 31 | 1 | 2 |");
     assertContains(report, "| D | 1,210 | **1** | **345** | 28 | 1 | not measured |");
     assertContains(report, "| E | 3 | 1 | 2 | 1 | 7 | 9.3 |");
-    assertContains(report, "ORKA (E) lost 0 of 1,200 events and ran 0 out of order");
+    assertContains(
+        report,
+        "ORKA (E) lost 0 of 1,200 events and broke the order of a customer’s events 0 times");
     assertContains(report, "trial run on a shared machine, not a headline result");
     assertContains(report, "session timeout is 6 s here and 45 s by default");
   }
@@ -66,7 +68,9 @@ class KillReportTest {
     write(Setup.E, new Outcome(1_200, 3, 4, 0, 0, 1_197, 30, kills()));
     write(Setup.D, new Outcome(1_210, 0, 0, 0, null, 1_210, 30, kills()));
 
-    assertContains(report(), "ORKA (E) lost 3 of 1,200 events and ran 4 out of order");
+    assertContains(
+        report(),
+        "ORKA (E) lost 3 of 1,200 events and broke the order of a customer’s events 4 times");
   }
 
   @Test

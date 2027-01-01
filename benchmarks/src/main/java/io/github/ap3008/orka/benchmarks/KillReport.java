@@ -43,7 +43,7 @@ final class KillReport {
 
             Commit `%s`. One run of each setup, with seed %d.
 
-            **ORKA (E) lost %,d of %,d events and ran %,d out of order over %d kills with SIGKILL.** It ran %,d events again that had already succeeded, and the kills cut %,d more runs short after they had had their effect, so those events ran again too. That is what “at least once” means: **a handler must cope with repeats.** Spring’s retry topics (D) lost %,d of %,d events and ran %,d out of order, but they don’t keep the order without kills either.
+            **ORKA (E) lost %,d of %,d events and broke the order of a customer’s events %,d times over %d kills with SIGKILL.** Repeats did happen: %,d runs repeated an event that had already succeeded. Of the runs that the kills cut short, %,d had already had their effect, and those events ran again too. That is what “at least once” means: **a handler must cope with repeats.** Spring’s retry topics (D) lost %,d of %,d events and broke the order %,d times, but they don’t keep it without kills either.
 
             | Setup | Events sent | Lost | Out of order | Repeats | Cut short after their effect | Late runs |
             |---|---|---|---|---|---|---|
